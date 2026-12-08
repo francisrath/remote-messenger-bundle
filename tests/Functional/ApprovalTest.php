@@ -15,6 +15,11 @@ final class ApprovalTest extends FunctionalTestCase
         return 'approval';
     }
 
+    public function testTheProfilerCollectorNeedsTheProfiler(): void
+    {
+        self::assertFalse(static::getContainer()->has(\RemoteMessenger\Profiler\RemoteMessengerCollector::class));
+    }
+
     public function testNewClientsWaitForApproval(): void
     {
         $response = $this->api('PUT', '/clients/'.self::ALICE_CLIENT, ['name' => 'Pi', 'capabilities' => ['locate_bin']]);

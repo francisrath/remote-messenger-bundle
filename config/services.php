@@ -11,6 +11,7 @@ use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\EventListener\ProtocolSubscriber;
 use RemoteMessenger\Message\RemoteMessageRegistry;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
+use RemoteMessenger\Profiler\RemoteMessengerCollector;
 use RemoteMessenger\Queue\DoctrineQueueStorage;
 use RemoteMessenger\Queue\QueueStorageInterface;
 use RemoteMessenger\Security\RemoteClientVoter;
@@ -102,6 +103,7 @@ return static function (ContainerConfigurator $container): void {
             service('security.token_storage'),
             service('security.authorization_checker'),
             service('clock'),
+            service('event_dispatcher'),
             param('remote_messenger.default_ttl_seconds'),
         ])
         ->tag('messenger.transport_factory');
@@ -116,6 +118,7 @@ return static function (ContainerConfigurator $container): void {
             service('messenger.default_bus'),
             service('security.token_storage'),
             service('security.authorization_checker'),
+            service('event_dispatcher'),
             param('remote_messenger.registration'),
             param('remote_messenger.long_poll_max_seconds'),
             param('remote_messenger.online_window_seconds'),
@@ -142,6 +145,13 @@ return static function (ContainerConfigurator $container): void {
             service('messenger.default_bus'),
         ])
         ->tag('console.command');
+
+    // Removed by RemoteMessagePass unless the profiler is enabled
+    $services->set(RemoteMessengerCollector::class)
+        ->args([service(RemoteMessageRegistryInterface::class)])
+        ->tag('data_collector', ['id' => 'remote_messenger', 'template' => RemoteMessengerCollector::getTemplate(), 'priority' => 200])
+        ->tag('kernel.event_subscriber')
+        ->tag('kernel.reset', ['method' => 'reset']);
 
     // Adds messenger_messages to the schema Doctrine generates, so migrations create it and never drop it
     $services->set('remote_messenger.schema_transport')

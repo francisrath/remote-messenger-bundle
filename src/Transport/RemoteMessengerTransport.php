@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace RemoteMessenger\Transport;
 
 use Psr\Clock\ClockInterface;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Client\RemoteClientManagerInterface;
 use RemoteMessenger\Entity\RemoteClientInterface;
+use RemoteMessenger\Event\MessageQueuedEvent;
 use RemoteMessenger\Exception\RemoteMessengerException;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
 use RemoteMessenger\Queue\QueueStorageInterface;
@@ -33,6 +35,7 @@ final class RemoteMessengerTransport implements TransportInterface
         private readonly TokenStorageInterface $tokenStorage,
         private readonly AuthorizationCheckerInterface $authorizationChecker,
         private readonly ClockInterface $clock,
+        private readonly EventDispatcherInterface $events,
         private readonly string $transportName,
         private readonly ?int $defaultTtlSeconds,
     ) {
@@ -65,7 +68,10 @@ final class RemoteMessengerTransport implements TransportInterface
             null !== $ttl ? $now->modify(\sprintf('+%d seconds', $ttl)) : null,
         ));
 
-        return $this->queues->send($client, $envelope);
+        $envelope = $this->queues->send($client, $envelope);
+        $this->events->dispatch(new MessageQueuedEvent($client, $envelope));
+
+        return $envelope;
     }
 
     public function get(): iterable

@@ -6,6 +6,7 @@ namespace RemoteMessenger\DependencyInjection;
 
 use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\Message\RemoteMessageRegistry;
+use RemoteMessenger\Profiler\RemoteMessengerCollector;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
@@ -36,6 +37,10 @@ final class RemoteMessagePass implements CompilerPassInterface
         }
 
         $container->getDefinition(RemoteMessageRegistry::class)->setArgument('$types', $types);
+
+        if (!$container->hasDefinition('profiler')) {
+            $container->removeDefinition(RemoteMessengerCollector::class);
+        }
 
         // Final rejects go to the failure transports Messenger's own failure listener uses
         $failureListener = 'messenger.failure.send_failed_message_to_failure_transport_listener';

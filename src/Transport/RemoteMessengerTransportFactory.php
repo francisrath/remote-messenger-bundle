@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RemoteMessenger\Transport;
 
 use Psr\Clock\ClockInterface;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Client\RemoteClientManagerInterface;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
 use RemoteMessenger\Queue\QueueStorageInterface;
@@ -29,6 +30,7 @@ final class RemoteMessengerTransportFactory implements TransportFactoryInterface
         private readonly TokenStorageInterface $tokenStorage,
         private readonly AuthorizationCheckerInterface $authorizationChecker,
         private readonly ClockInterface $clock,
+        private readonly EventDispatcherInterface $events,
         private readonly ?int $defaultTtlSeconds,
     ) {
     }
@@ -49,6 +51,7 @@ final class RemoteMessengerTransportFactory implements TransportFactoryInterface
             $this->tokenStorage,
             $this->authorizationChecker,
             $this->clock,
+            $this->events,
             \is_string($options['transport_name'] ?? null) ? $options['transport_name'] : 'remote',
             $this->defaultTtlSeconds,
         );

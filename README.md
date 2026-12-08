@@ -63,7 +63,7 @@ The application defines its messages (`PrintLabels`, `LocateBin`, `WeighLot`, â€
   factory); other backends can be added without touching the protocol.
 * **Events** for delivery, acknowledgement, failure, expiry and client registration, so the application can
   show job status or history.
-* Console commands (`remote-messenger:clients`, `remote-messenger:send`) for debugging.
+* A web profiler panel and console commands (`remote-messenger:clients`, `remote-messenger:send`) for debugging.
 
 ## Requirements
 
@@ -289,9 +289,11 @@ The bundle dispatches Symfony events the application can listen to:
 | Event | When |
 |---|---|
 | `ClientRegisteredEvent`, `ClientUpdatedEvent` | a client registered or changed its name, capabilities or metadata |
+| `MessageQueuedEvent` | the application queued a message for a client (with the id the client will see) |
 | `MessageFetchedEvent` | a client received a message (again on each redelivery) |
 | `MessageAcknowledgedEvent` | the client acknowledged it, with its optional result |
 | `MessageRejectedEvent` | the client rejected it, with its reason and whether it will be retried |
+| `MessageReceivedEvent` | a client sent a message to the application and it was dispatched on the bus |
 | `MessageExpiredEvent` | it expired before it was acknowledged, or its client was deleted; it is never delivered again |
 
 Use them to show job status ("printed", "printer offline", "expired") or keep a history; the bundle itself
@@ -301,6 +303,15 @@ keeps no history after a message is acknowledged.
 
 `RemoteClientManagerInterface` lists clients (per owner), tells whether one is online and how many messages wait
 for it, approves, renames and deletes them. Deleting a client drops its queue.
+
+### Debugging
+
+* With the web profiler (`symfony/web-profiler-bundle`, usually in dev), a **Remote Messenger** panel shows per
+  request which endpoint a client called and its answer (status and problem type), the messages queued for
+  clients (type, client, id, expiry), the messages clients fetched, acknowledged or rejected, and the messages
+  clients sent to the application. Without the profiler the panel's collector isn't registered.
+* `bin/console remote-messenger:clients` lists the clients with their state and pending messages;
+  `bin/console remote-messenger:send <uuid> <type> '<json body>'` queues a message for a client.
 
 ## Wire protocol (v1)
 
@@ -525,7 +536,8 @@ sequenceDiagram
 ## Roadmap
 
 * **v1:** the protocol above, Doctrine storage, events, console commands and JSON Schemas (done in this
-  draft); still to do: a profiler panel, a minimal reference client used in the tests, docs under `docs/`.
+  draft), and the web profiler panel; still to do: a minimal reference client used in the tests, docs under
+  `docs/`.
 * **Later, optional:** waking waiting fetches with PostgreSQL `LISTEN/NOTIFY` instead of checking the queue
   once a second; a push wake-up (Mercure or SSE) so clients don't need to hold a long poll; message priorities;
   ready-made Twig components for a client list and approval page.
