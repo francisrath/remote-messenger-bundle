@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/send-request.json",
+  "title": "Send a message to the application: POST /clients/{uuid}/messages",
+  "type": "object",
+  "required": [
+    "type"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "body": {
+      "type": "object"
+    },
+    "in_reply_to": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 100
+    }
+  }
+}

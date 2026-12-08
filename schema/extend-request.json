@@ -1,0 +1,6 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/extend-request.json",
+  "title": "Extend the reservation: POST /clients/{uuid}/messages/{id}/extend (empty body)",
+  "type": "object"
+}

@@ -1,0 +1,26 @@
+parameters:
+    level: max
+
+    paths:
+        - src
+        - config
+        - tests
+
+    excludePaths:
+        - tests/TestApplication/var/* (?)
+        - tests/TestApplication/config/reference.php (?)
+
+    checkUninitializedProperties: true
+    treatPhpDocTypesAsCertain: false
+    reportUnmatchedIgnoredErrors: true
+
+    ignoreErrors:
+        # Compatibility checks for older Symfony versions, which are always true with the latest Symfony version
+        -
+            identifier: function.alreadyNarrowedType
+            message: '#^Call to function method_exists\(\)#'
+            reportUnmatched: false
+        # The bundle calls setOwner() right after creating a client
+        -
+            identifier: property.uninitialized
+            path: tests/TestApplication/src/Entity/RemoteClient.php

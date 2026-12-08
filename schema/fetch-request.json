@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/fetch-request.json",
+  "title": "Fetch messages: POST /clients/{uuid}/fetch",
+  "type": "object",
+  "properties": {
+    "wait_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3600,
+      "default": 0,
+      "description": "Capped by long_poll_max_seconds"
+    },
+    "max_messages": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 10
+    }
+  }
+}

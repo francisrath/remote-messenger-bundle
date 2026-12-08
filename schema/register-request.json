@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/register-request.json",
+  "title": "Register or update a client: PUT /clients/{uuid}",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "software": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 50
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Free-form application data, at most max_metadata_bytes as JSON"
+    }
+  }
+}

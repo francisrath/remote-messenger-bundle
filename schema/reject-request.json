@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/reject-request.json",
+  "title": "Reject: POST /clients/{uuid}/messages/{id}/reject",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1000
+    },
+    "retry": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

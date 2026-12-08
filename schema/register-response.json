@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/register-response.json",
+  "title": "Answer to register",
+  "type": "object",
+  "required": [
+    "client",
+    "fetch",
+    "heartbeat_seconds"
+  ],
+  "properties": {
+    "client": {
+      "type": "object",
+      "required": [
+        "uuid",
+        "approved"
+      ],
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "approved": {
+          "type": "boolean"
+        }
+      }
+    },
+    "fetch": {
+      "type": "object",
+      "required": [
+        "long_poll_max_seconds",
+        "suggested_interval_seconds",
+        "max_messages",
+        "redeliver_after_seconds"
+      ],
+      "properties": {
+        "long_poll_max_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suggested_interval_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_messages": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "redeliver_after_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "heartbeat_seconds": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

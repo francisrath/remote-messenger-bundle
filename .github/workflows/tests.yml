@@ -1,0 +1,63 @@
+name: Tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  phpunit:
+    name: PHPUnit (PHP ${{ matrix.php }}, ${{ matrix.database }}${{ matrix.dependencies == 'lowest' && ', lowest' || '' }})
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+        database: ['sqlite', 'mariadb', 'postgresql']
+        dependencies: ['highest']
+        include:
+          # the oldest versions composer.json allows (Part-DB's: PHP 8.2, Symfony 7.4, DoctrineBundle 2) on every PHP
+          - { php: '8.2', database: 'sqlite', dependencies: 'lowest' }
+          - { php: '8.3', database: 'sqlite', dependencies: 'lowest' }
+          - { php: '8.4', database: 'sqlite', dependencies: 'lowest' }
+          - { php: '8.5', database: 'sqlite', dependencies: 'lowest' }
+
+    services:
+      mariadb:
+        image: ${{ matrix.database == 'mariadb' && 'mariadb:11.8' || '' }}
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: remote_messenger
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=10
+      postgresql:
+        image: ${{ matrix.database == 'postgresql' && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: remote_messenger
+        ports: ['5432:5432']
+        options: --health-cmd=pg_isready --health-interval=5s --health-timeout=5s --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          extensions: pdo_sqlite, pdo_mysql, pdo_pgsql
+
+      - uses: ramsey/composer-install@v4
+        with:
+          dependency-versions: ${{ matrix.dependencies }}
+
+      - name: Select the database
+        run: |
+          case "${{ matrix.database }}" in
+            mariadb) echo "DATABASE_URL=mysql://root:root@127.0.0.1:3306/remote_messenger?serverVersion=11.8.0-MariaDB" >> "$GITHUB_ENV" ;;
+            postgresql) echo "DATABASE_URL=postgresql://postgres:root@127.0.0.1:5432/remote_messenger?serverVersion=17" >> "$GITHUB_ENV" ;;
+          esac
+
+      - name: Run PHPUnit
+        run: vendor/bin/phpunit

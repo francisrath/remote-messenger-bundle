@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/francisrath/remote-messenger-bundle/schema/v1/ack-request.json",
+  "title": "Acknowledge: POST /clients/{uuid}/messages/{id}/ack",
+  "type": "object",
+  "properties": {
+    "result": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}
