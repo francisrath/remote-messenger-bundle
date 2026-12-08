@@ -8,7 +8,9 @@ use RemoteMessenger\Client\RemoteClientManager;
 use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\Entity\AbstractRemoteClient;
 use RemoteMessenger\Entity\RemoteClientInterface;
+use RemoteMessenger\Event\MessageReceivedEvent;
 use RemoteMessenger\Exception\ProblemException;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
 use RemoteMessenger\Security\RemoteClientVoter;
 use RemoteMessenger\Stamp\FromClientStamp;
@@ -40,6 +42,7 @@ final class RemoteMessengerController
         private readonly MessageBusInterface $bus,
         private readonly TokenStorageInterface $tokenStorage,
         private readonly AuthorizationCheckerInterface $authorizationChecker,
+        private readonly EventDispatcherInterface $events,
         private readonly string $registration,
         private readonly int $longPollMaxSeconds,
         private readonly int $onlineWindowSeconds,
@@ -246,8 +249,9 @@ final class RemoteMessengerController
         if (null !== $replyTo) {
             $stamps[] = $replyTo;
         }
-        $this->bus->dispatch($message, $stamps);
+        $envelope = $this->bus->dispatch($message, $stamps);
         $this->clients->markSeen($client);
+        $this->events->dispatch(new MessageReceivedEvent($client, $envelope));
 
         return new Response(null, 202);
     }

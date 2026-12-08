@@ -14,6 +14,7 @@ return static function (ContainerConfigurator $container): void {
         'handle_all_throwables' => true,
         'php_errors' => ['log' => true],
         'property_info' => ['enabled' => true],
+        'profiler' => ['enabled' => true, 'collect' => false],
         'messenger' => [
             'failure_transport' => 'failed',
             'transports' => [
