@@ -4,16 +4,10 @@ declare(strict_types=1);
 
 namespace RemoteMessenger\Event;
 
-use RemoteMessenger\Entity\RemoteClientInterface;
-use Symfony\Component\Messenger\Envelope;
-
+/**
+ * The client acknowledged the message; RemoteMessage::getResult() is what it sent as "result". It can follow
+ * a MessageExpiredEvent or MessageFailedEvent if the client's answer was late.
+ */
 final class MessageAcknowledgedEvent extends AbstractMessageEvent
 {
-    /**
-     * @param array<mixed>|null $result what the client sent as "result"
-     */
-    public function __construct(RemoteClientInterface $client, Envelope $envelope, public readonly ?array $result)
-    {
-        parent::__construct($client, $envelope);
-    }
 }

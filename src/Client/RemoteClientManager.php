@@ -8,12 +8,11 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\Entity\AbstractRemoteClient;
 use RemoteMessenger\Entity\RemoteClientInterface;
 use RemoteMessenger\Event\ClientRegisteredEvent;
 use RemoteMessenger\Event\ClientUpdatedEvent;
-use RemoteMessenger\Event\MessageExpiredEvent;
-use RemoteMessenger\Queue\QueueStorageInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
 
 final class RemoteClientManager implements RemoteClientManagerInterface
@@ -23,7 +22,7 @@ final class RemoteClientManager implements RemoteClientManagerInterface
      */
     public function __construct(
         private readonly ManagerRegistry $doctrine,
-        private readonly QueueStorageInterface $queues,
+        private readonly MessageDelivery $delivery,
         private readonly EventDispatcherInterface $events,
         private readonly ClockInterface $clock,
         private readonly string $clientClass,
@@ -45,9 +44,9 @@ final class RemoteClientManager implements RemoteClientManagerInterface
         return null;
     }
 
-    public function findByQueueName(string $queueName): ?RemoteClientInterface
+    public function findByKey(string $key): ?RemoteClientInterface
     {
-        return $this->entityManager()->getRepository($this->clientClass)->findOneBy(['queueName' => $queueName]);
+        return $this->entityManager()->getRepository($this->clientClass)->findOneBy(['key' => $key]);
     }
 
     public function findByUuid(string $uuid): array
@@ -81,7 +80,7 @@ final class RemoteClientManager implements RemoteClientManagerInterface
 
     public function countPending(RemoteClientInterface $client): int
     {
-        return $this->queues->countPending($client);
+        return $this->delivery->countPending($client);
     }
 
     public function approve(RemoteClientInterface $client): void
@@ -90,19 +89,18 @@ final class RemoteClientManager implements RemoteClientManagerInterface
         $this->entityManager()->flush();
     }
 
-    public function rename(RemoteClientInterface $client, string $name): void
+    public function rename(RemoteClientInterface $client, ?string $label): void
     {
-        $this->entity($client)->setName($name);
+        $this->entity($client)->setLabel($label);
         $this->entityManager()->flush();
     }
 
     public function delete(RemoteClientInterface $client): void
     {
-        foreach ($this->queues->purge($client) as $envelope) {
-            $this->events->dispatch(new MessageExpiredEvent($client, $envelope));
-        }
-        $this->entityManager()->remove($client);
-        $this->entityManager()->flush();
+        $this->entityManager()->wrapInTransaction(function () use ($client): void {
+            $this->delivery->drop($client);
+            $this->entityManager()->remove($client);
+        });
     }
 
     /**
@@ -151,8 +149,11 @@ final class RemoteClientManager implements RemoteClientManagerInterface
 
         if ($isNew) {
             $this->events->dispatch(new ClientRegisteredEvent($client));
-        } elseif ($changed) {
-            $this->events->dispatch(new ClientUpdatedEvent($client));
+        } else {
+            if ($changed) {
+                $this->events->dispatch(new ClientUpdatedEvent($client));
+            }
+            $this->delivery->cleanUp($client);
         }
 
         return $client;

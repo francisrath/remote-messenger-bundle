@@ -12,9 +12,9 @@ interface RemoteClientManagerInterface
     public function find(string $uuid, UserInterface $owner): ?RemoteClientInterface;
 
     /**
-     * The client a FromClientStamp or ToClientStamp names (by RemoteClientInterface::getQueueName()).
+     * The client a FromClientStamp or ToClientStamp names (by RemoteClientInterface::getKey()).
      */
-    public function findByQueueName(string $queueName): ?RemoteClientInterface;
+    public function findByKey(string $key): ?RemoteClientInterface;
 
     /**
      * @return list<RemoteClientInterface> the clients with this UUID (one per owner that registered it)
@@ -48,10 +48,13 @@ interface RemoteClientManagerInterface
      */
     public function approve(RemoteClientInterface $client): void;
 
-    public function rename(RemoteClientInterface $client, string $name): void;
+    /**
+     * Gives the client a label, shown instead of the name the client gave itself; null removes it.
+     */
+    public function rename(RemoteClientInterface $client, ?string $label): void;
 
     /**
-     * Deletes the client and drops its queue; the dropped messages are reported as expired.
+     * Deletes the client and its messages; those that weren't finished are reported as expired.
      */
     public function delete(RemoteClientInterface $client): void;
 }

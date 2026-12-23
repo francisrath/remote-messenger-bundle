@@ -23,7 +23,7 @@ final class RegisterTest extends FunctionalTestCase
         $this->assertMatchesSchema('register-response');
         self::assertSame('1', $this->browser->getResponse()->headers->get('Remote-Messenger-Protocol'));
         self::assertSame(['uuid' => self::ALICE_CLIENT, 'approved' => true], $response['client'] ?? null);
-        self::assertSame(['long_poll_max_seconds' => 20, 'suggested_interval_seconds' => 30, 'max_messages' => 100, 'redeliver_after_seconds' => 2], $response['fetch'] ?? null);
+        self::assertSame(['long_poll_max_seconds' => 20, 'suggested_interval_seconds' => 30, 'max_messages' => 100, 'redeliver_after_seconds' => 120], $response['fetch'] ?? null);
 
         $client = $this->clients()->find(self::ALICE_CLIENT, $this->user('alice'));
         self::assertNotNull($client);
@@ -49,6 +49,17 @@ final class RegisterTest extends FunctionalTestCase
         self::assertCount(1, $this->clients()->findAll());
     }
 
+    public function testTheLabelSurvivesHeartbeats(): void
+    {
+        $this->clients()->rename($this->register(), 'Label printer in the workshop');
+        $client = $this->register();
+        self::assertSame('Label printer in the workshop', $client->getDisplayName());
+        self::assertSame('Workshop Pi', $client->getName());
+
+        $this->clients()->rename($client, null);
+        self::assertSame('Workshop Pi', $client->getDisplayName());
+    }
+
     public function testClientsOfDifferentUsersDontCollide(): void
     {
         $this->register(self::ALICE_CLIENT, 'alice');
@@ -68,7 +79,7 @@ final class RegisterTest extends FunctionalTestCase
 
     public function testRequiresTheProtocolHeader(): void
     {
-        $this->browser->request('PUT', '/remote-messenger/v1/clients/'.self::ALICE_CLIENT, server: ['HTTP_AUTHORIZATION' => 'Bearer alice-token'], content: '{}');
+        $this->browser->request('PUT', '/remote-messenger/clients/'.self::ALICE_CLIENT, server: ['HTTP_AUTHORIZATION' => 'Bearer alice-token'], content: '{}');
         $this->assertProblem(400, 'unsupported-protocol');
 
         $this->api('PUT', '/clients/'.self::ALICE_CLIENT, [], headers: ['Remote-Messenger-Protocol' => '2']);
@@ -107,7 +118,7 @@ final class RegisterTest extends FunctionalTestCase
     public function testClientErrorsAreNotLoggedAsErrors(): void
     {
         $this->register();
-        $this->browser->request('POST', '/remote-messenger/v1/clients/'.self::ALICE_CLIENT.'/fetch', server: ['HTTP_AUTHORIZATION' => 'Bearer alice-token']);
+        $this->browser->request('POST', '/remote-messenger/clients/'.self::ALICE_CLIENT.'/fetch', server: ['HTTP_AUTHORIZATION' => 'Bearer alice-token']);
         $this->assertProblem(400, 'unsupported-protocol');
         $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/fetch', [], null);
         $this->assertProblem(401, 'unauthenticated');

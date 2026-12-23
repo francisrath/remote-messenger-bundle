@@ -4,26 +4,30 @@ declare(strict_types=1);
 
 namespace RemoteMessenger\Tests\Functional;
 
+use Doctrine\DBAL\Platforms\SQLitePlatform;
+use RemoteMessenger\Entity\RemoteMessage;
 use RemoteMessenger\Event\MessageAcknowledgedEvent;
 use RemoteMessenger\Event\MessageExpiredEvent;
+use RemoteMessenger\Event\MessageFailedEvent;
 use RemoteMessenger\Event\MessageFetchedEvent;
 use RemoteMessenger\Event\MessageRejectedEvent;
 use RemoteMessenger\Exception\RemoteMessengerException;
+use RemoteMessenger\Message\MessageState;
 use RemoteMessenger\Stamp\ExpiresAfterStamp;
 use RemoteMessenger\Stamp\ReplyToStamp;
 use RemoteMessenger\Stamp\ToClientStamp;
 use RemoteMessenger\Tests\TestApplication\Message\BinLocated;
 use RemoteMessenger\Tests\TestApplication\Message\LocateBin;
 use RemoteMessenger\Tests\TestApplication\Message\WeighLot;
-use Symfony\Component\Messenger\Stamp\ErrorDetailsStamp;
-use Symfony\Component\Messenger\Stamp\SentToFailureTransportStamp;
-use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
+use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 
 final class MessagingTest extends FunctionalTestCase
 {
+    private const MESSAGE_ID = '0b7e7c1a-5d0e-4a86-9f0c-3f2f0d1c9a11';
+
     public function testDispatchFetchAcknowledge(): void
     {
         $client = $this->register();
@@ -49,9 +53,13 @@ final class MessagingTest extends FunctionalTestCase
         $this->assertStatus(204);
         $acknowledged = $this->eventsOf(MessageAcknowledgedEvent::class);
         self::assertCount(1, $acknowledged);
-        self::assertSame(['found' => true], $acknowledged[0]->result);
-        self::assertSame($id, $acknowledged[0]->getMessageId());
-        self::assertInstanceOf(LocateBin::class, $acknowledged[0]->getMessage());
+        $message = $acknowledged[0]->message;
+        self::assertSame($id, $message->getId());
+        self::assertSame('locate_bin', $message->getType());
+        self::assertSame(['bin_id' => 42, 'color' => 'red'], $message->getBody());
+        self::assertSame(MessageState::Acknowledged, $message->getState());
+        self::assertSame(['found' => true], $message->getResult());
+        self::assertSame('2026-12-08T12:00:00+00:00', $message->getFinishedAt()?->format(\DATE_ATOM));
 
         // Acknowledging again changes nothing
         $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$id.'/ack');
@@ -141,19 +149,53 @@ final class MessagingTest extends FunctionalTestCase
         self::assertCount(1, $this->eventsOf(MessageExpiredEvent::class));
     }
 
-    public function testUnacknowledgedMessagesAreDeliveredAgain(): void
+    public function testMessagesExpireWhileTheClientIsOffline(): void
     {
         $client = $this->register();
-        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
-        $first = $this->fetch();
+        $id = self::messageId($this->dispatch(new LocateBin(1), [new ToClientStamp($client), new ExpiresAfterStamp(60)]));
+        self::assertSame(MessageState::Queued, $this->state($id));
 
-        // The Doctrine transport measures the reservation in real time (redeliver_after_seconds: 2)
-        sleep(3);
-        $again = $this->fetch();
+        $this->clock()->sleep(60);
 
-        self::assertCount(1, $again);
-        self::assertSame($first[0]['id'], $again[0]['id']);
-        self::assertCount(2, $this->eventsOf(MessageFetchedEvent::class));
+        self::assertSame(MessageState::Expired, $this->state($id));
+        self::assertSame(0, $this->clients()->countPending($client));
+        self::assertCount(1, $this->eventsOf(MessageExpiredEvent::class), 'only once');
+    }
+
+    public function testAMessageInWorkDoesntExpire(): void
+    {
+        $client = $this->register();
+        $id = self::messageId($this->dispatch(new LocateBin(1), [new ToClientStamp($client), new ExpiresAfterStamp(60)]));
+        $this->fetch();
+        $this->clock()->sleep(100);
+        self::assertSame(MessageState::Delivered, $this->state($id), 'reserved for 120 s');
+
+        $this->clock()->sleep(20);
+        self::assertSame(MessageState::Expired, $this->state($id));
+
+        // The client did the work after all: its late answer is the truth
+        $this->ack($id);
+        self::assertSame(MessageState::Acknowledged, $this->state($id));
+    }
+
+    public function testUnansweredMessagesAreDeliveredAgainUntilTheyFail(): void
+    {
+        $client = $this->register();
+        $id = self::messageId($this->dispatch(new LocateBin(1), [new ToClientStamp($client)]));
+
+        for ($attempt = 1; $attempt <= 3; ++$attempt) {
+            $messages = $this->fetch();
+            self::assertCount(1, $messages);
+            self::assertSame([$id, $attempt], [$messages[0]['id'], $messages[0]['attempt']]);
+            $this->clock()->sleep(119);
+            self::assertSame([], $this->fetch(), 'still reserved');
+            $this->clock()->sleep(1);
+        }
+
+        self::assertSame([], $this->fetch(), 'max_attempts: 3');
+        self::assertCount(3, $this->eventsOf(MessageFetchedEvent::class));
+        self::assertCount(1, $this->eventsOf(MessageFailedEvent::class));
+        self::assertSame(MessageState::Failed, $this->state($id));
     }
 
     public function testExtendKeepsAMessageReserved(): void
@@ -162,14 +204,54 @@ final class MessagingTest extends FunctionalTestCase
         $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
         $id = $this->fetch()[0]['id'];
 
-        sleep(1);
+        $this->clock()->sleep(100);
         $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$id.'/extend', []);
         $this->assertStatus(204);
-        sleep(1);
-        self::assertSame([], $this->fetch(), 'still reserved 2s after the fetch');
+        $this->clock()->sleep(100);
+        self::assertSame([], $this->fetch(), 'still reserved 200 s after the fetch');
 
-        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/999999/extend', []);
-        $this->assertProblem(404, 'message-not-found');
+        $this->ack($id);
+        foreach ([$id, '999999'] as $gone) {
+            $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$gone.'/extend', []);
+            $this->assertProblem(404, 'message-not-found');
+        }
+    }
+
+    public function testFetchReleasesMessagesTheClientNoLongerHolds(): void
+    {
+        $client = $this->register();
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
+        $this->dispatch(new LocateBin(2), [new ToClientStamp($client)]);
+        [$first, $second] = array_column($this->fetch(), 'id');
+
+        self::assertSame([], $this->fetch(body: ['holding' => [$first, $second]]));
+
+        $this->clock()->sleep(100);
+        $again = $this->fetch(body: ['holding' => [$first]]);
+        self::assertSame([[$second, 2]], array_map(static fn (array $m): array => [$m['id'], $m['attempt']], $again));
+
+        $this->clock()->sleep(100);
+        self::assertSame([], $this->fetch(), 'holding renewed the reservation of the first');
+
+        // A client that restarted holds nothing
+        self::assertSame([$first, $second], array_column($this->fetch(body: ['holding' => []]), 'id'));
+
+        foreach (['x', [1], ['a' => 'b']] as $invalid) {
+            $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/fetch', ['holding' => $invalid]);
+            $this->assertProblem(422, 'invalid-body');
+        }
+    }
+
+    public function testHoldingDoesntTouchOtherClients(): void
+    {
+        $this->register();
+        $bobs = $this->register(self::BOB_CLIENT, 'bob');
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($bobs)]);
+        $this->fetch(self::BOB_CLIENT, 'bob');
+
+        $this->fetch(body: ['holding' => []]);
+
+        self::assertSame([], $this->fetch(self::BOB_CLIENT, 'bob'));
     }
 
     public function testRejectWithoutRetryEndsTheMessage(): void
@@ -183,34 +265,106 @@ final class MessagingTest extends FunctionalTestCase
 
         $rejected = $this->eventsOf(MessageRejectedEvent::class);
         self::assertCount(1, $rejected);
-        self::assertSame('No such bin', $rejected[0]->reason);
+        self::assertSame('No such bin', $rejected[0]->message->getReason());
         self::assertFalse($rejected[0]->willRetry);
+        self::assertSame(MessageState::Rejected, $this->state($id));
         self::assertSame(0, $this->clients()->countPending($client));
 
-        $failed = $this->failureTransport()->getSent();
-        self::assertCount(1, $failed);
-        self::assertInstanceOf(LocateBin::class, $failed[0]->getMessage());
-        self::assertSame('remote', $failed[0]->last(SentToFailureTransportStamp::class)?->getOriginalReceiverName());
-        self::assertSame('Rejected by remote client '.self::ALICE_CLIENT.': No such bin', $failed[0]->last(ErrorDetailsStamp::class)?->getExceptionMessage());
+        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$id.'/reject', []);
+        $this->assertProblem(404, 'message-not-found');
+        $this->ack($id);
+        self::assertSame(MessageState::Rejected, $this->state($id), 'a reject is final');
     }
 
-    public function testRejectWithRetryQueuesTheMessageAgain(): void
+    public function testRejectWithRetryDeliversTheSameMessageAgain(): void
     {
         $client = $this->register();
-        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
+        $id = self::messageId($this->dispatch(new LocateBin(1), [new ToClientStamp($client)]));
 
-        // max_retries: 2, delay: 0
         for ($attempt = 1; $attempt <= 3; ++$attempt) {
             $messages = $this->fetch();
             self::assertCount(1, $messages);
-            self::assertSame($attempt, $messages[0]['attempt']);
-            $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$messages[0]['id'].'/reject', ['reason' => 'Printer busy', 'retry' => true]);
+            self::assertSame([$id, $attempt], [$messages[0]['id'], $messages[0]['attempt']]);
+            $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$id.'/reject', ['reason' => 'Printer busy', 'retry' => true]);
             $this->assertStatus(204);
+            self::assertSame([], $this->fetch(), 'retry_delay_seconds: 5');
+            $this->clock()->sleep(5);
         }
 
         self::assertSame([true, true, false], array_map(static fn (MessageRejectedEvent $e): bool => $e->willRetry, $this->eventsOf(MessageRejectedEvent::class)));
-        self::assertCount(1, $this->failureTransport()->getSent(), 'only the final reject');
         self::assertSame([], $this->fetch());
+        self::assertSame(MessageState::Rejected, $this->state($id));
+    }
+
+    public function testAnAnswerIsntLostIfAListenerFails(): void
+    {
+        $client = $this->register();
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
+        $id = $this->fetch()[0]['id'];
+        $calls = 0;
+        $dispatcher = static::getContainer()->get('event_dispatcher');
+        \assert($dispatcher instanceof EventDispatcherInterface);
+        $dispatcher->addListener(MessageAcknowledgedEvent::class, static function () use (&$calls): void {
+            if (1 === ++$calls) {
+                throw new \RuntimeException('The application is out of order');
+            }
+        });
+
+        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$id.'/ack', ['result' => ['found' => true]]);
+        $this->assertProblem(500, 'server-error');
+        self::assertSame(MessageState::Delivered, $this->state($id));
+
+        $this->ack($id, ['found' => true]);
+        self::assertSame(2, $calls);
+        self::assertSame(['found' => true], $this->tracker()->find($id)?->getResult());
+    }
+
+    public function testMessagesTakePartInTheApplicationsTransaction(): void
+    {
+        $client = $this->register();
+        $this->entityManager()->beginTransaction();
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
+        $this->entityManager()->rollback();
+
+        self::assertSame([], $this->fetch());
+    }
+
+    public function testDispatchDoesntFlushTheApplicationsEntities(): void
+    {
+        $client = $this->register();
+        $this->user('alice')->rename('not-saved-yet');
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
+
+        self::assertSame('alice', $this->entityManager()->getConnection()->fetchOne("SELECT username FROM users WHERE username <> 'bob'"));
+    }
+
+    public function testFinishedMessagesAreForgottenAfterAWhile(): void
+    {
+        $client = $this->register();
+        $done = self::messageId($this->dispatch(new LocateBin(1), [new ToClientStamp($client)]));
+        $this->fetch();
+        $this->ack($done);
+        $waiting = self::messageId($this->dispatch(new LocateBin(2), [new ToClientStamp($client)]));
+        self::assertSame([$waiting, $done], array_map(static fn (RemoteMessage $m): string => $m->getId(), $this->tracker()->findRecent($client)));
+
+        $this->clock()->sleep(604801);
+        $this->register();
+
+        self::assertNull($this->tracker()->find($done));
+        self::assertSame([$waiting], array_column($this->fetch(), 'id'));
+    }
+
+    public function testDeletingTheOwnerDeletesTheMessages(): void
+    {
+        $client = $this->register();
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($client)]);
+        $connection = $this->entityManager()->getConnection();
+        if ($connection->getDatabasePlatform() instanceof SQLitePlatform) {
+            $connection->executeStatement('PRAGMA foreign_keys = ON'); // off by default in SQLite
+        }
+        $connection->executeStatement("DELETE FROM users WHERE username = 'alice'");
+
+        self::assertEquals(0, $connection->fetchOne('SELECT COUNT(*) FROM remote_messages'));
     }
 
     public function testRenamingTheOwnerKeepsTheClient(): void
@@ -224,12 +378,18 @@ final class MessagingTest extends FunctionalTestCase
         self::assertCount(1, $this->clients()->findByOwner($this->user('alicia')));
     }
 
-    private function failureTransport(): InMemoryTransport
+    private function state(string $id): ?MessageState
     {
-        $transport = static::getContainer()->get('messenger.transport.failed');
-        \assert($transport instanceof InMemoryTransport);
+        return $this->tracker()->find($id)?->getState();
+    }
 
-        return $transport;
+    /**
+     * @param array<mixed> $result
+     */
+    private function ack(string $id, array $result = []): void
+    {
+        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages/'.$id.'/ack', [] !== $result ? ['result' => $result] : []);
+        $this->assertStatus(204);
     }
 
     public function testLongPollWaitsForMessages(): void
@@ -272,9 +432,11 @@ final class MessagingTest extends FunctionalTestCase
 
     public function testClientsSendMessagesToTheApplication(): void
     {
-        $this->register();
+        $client = $this->register();
+        $this->dispatch(new LocateBin(42), [new ToClientStamp($client)]);
+        $id = $this->fetch()[0]['id'];
 
-        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages', ['type' => 'bin_located', 'body' => ['bin_id' => 42, 'found' => true], 'in_reply_to' => '981']);
+        $this->send(['id' => strtoupper(self::MESSAGE_ID), 'type' => 'bin_located', 'body' => ['bin_id' => 42, 'found' => true], 'in_reply_to' => $id]);
         $this->assertStatus(202);
 
         $handler = $this->binLocatedHandler();
@@ -282,19 +444,78 @@ final class MessagingTest extends FunctionalTestCase
         [$message, $from, $replyTo] = $handler->handled[0];
         self::assertEquals(new BinLocated(42, true), $message);
         self::assertSame(self::ALICE_CLIENT, $from->clientUuid);
-        self::assertSame($this->clients()->find(self::ALICE_CLIENT, $this->user('alice')), $this->clients()->findByQueueName($from->queueName));
-        self::assertSame('981', $replyTo?->messageId);
+        self::assertSame(self::MESSAGE_ID, $from->messageId);
+        self::assertSame($this->clients()->find(self::ALICE_CLIENT, $this->user('alice')), $this->clients()->findByKey($from->clientKey));
+        self::assertSame($id, $replyTo?->messageId);
+    }
+
+    public function testARepeatedClientMessageIsHandledOnce(): void
+    {
+        $this->register();
+        $this->register(self::BOB_CLIENT, 'bob');
+        $message = ['id' => self::MESSAGE_ID, 'type' => 'bin_located', 'body' => ['bin_id' => 42, 'found' => true]];
+
+        $this->send($message);
+        $this->assertStatus(202);
+        $this->send($message);
+        $this->assertStatus(202);
+        self::assertCount(1, $this->binLocatedHandler()->handled);
+
+        // Ids are per client
+        $this->api('POST', '/clients/'.self::BOB_CLIENT.'/messages', $message, 'bob');
+        $this->assertStatus(202);
+        self::assertCount(2, $this->binLocatedHandler()->handled);
+    }
+
+    public function testAClientMessageWhoseHandlerFailedCanBeRepeated(): void
+    {
+        $this->register();
+        $message = ['id' => self::MESSAGE_ID, 'type' => 'bin_located', 'body' => ['bin_id' => 42, 'found' => true]];
+
+        $this->binLocatedHandler()->fail = true;
+        $this->send($message);
+        $this->assertProblem(500, 'server-error');
+        $this->binLocatedHandler()->fail = false;
+        $this->send($message);
+        $this->assertStatus(202);
+
+        self::assertCount(1, $this->binLocatedHandler()->handled);
+    }
+
+    public function testClientsCanOnlyReplyToTheirOwnMessages(): void
+    {
+        $alices = $this->register();
+        $bobs = $this->register(self::BOB_CLIENT, 'bob');
+        $this->dispatch(new LocateBin(1), [new ToClientStamp($bobs)]);
+        $bobsMessage = $this->fetch(self::BOB_CLIENT, 'bob')[0]['id'];
+        $notFetched = self::messageId($this->dispatch(new LocateBin(1), [new ToClientStamp($alices)]));
+
+        foreach ([$bobsMessage, $notFetched, 'nonsense'] as $id) {
+            $this->send(['id' => self::MESSAGE_ID, 'type' => 'bin_located', 'body' => ['bin_id' => 1, 'found' => true], 'in_reply_to' => $id]);
+            $this->assertProblem(422, 'unknown-in-reply-to');
+        }
+        self::assertSame([], $this->binLocatedHandler()->handled);
     }
 
     public function testOnlyInboundTypesAreAccepted(): void
     {
         $this->register();
 
-        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages', ['type' => 'locate_bin', 'body' => ['bin_id' => 1]]);
+        $this->send(['id' => self::MESSAGE_ID, 'type' => 'locate_bin', 'body' => ['bin_id' => 1]]);
         $this->assertProblem(422, 'unknown-message-type');
-        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages', ['type' => 'nonsense', 'body' => []]);
+        $this->send(['id' => self::MESSAGE_ID, 'type' => 'nonsense', 'body' => []]);
         $this->assertProblem(422, 'unknown-message-type');
-        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages', ['type' => 'bin_located', 'body' => ['bin_id' => 'x']]);
+        $this->send(['id' => self::MESSAGE_ID, 'type' => 'bin_located', 'body' => ['bin_id' => 'x']]);
         $this->assertProblem(422, 'invalid-body');
+        $this->send(['type' => 'bin_located', 'body' => ['bin_id' => 1, 'found' => true]]);
+        $this->assertProblem(422, 'invalid-body');
+    }
+
+    /**
+     * @param array<string, mixed> $message
+     */
+    private function send(array $message): void
+    {
+        $this->api('POST', '/clients/'.self::ALICE_CLIENT.'/messages', $message);
     }
 }

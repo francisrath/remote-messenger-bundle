@@ -16,8 +16,8 @@ $bus->dispatch(new LocateBin(binId: 42), [new ToClientStamp($client), new Expire
 
 ```http
 # On the client: fetch, handle, acknowledge
-POST /remote-messenger/v1/clients/3f6c…/fetch      → {"messages": [{"id": "981", "type": "locate_bin", "body": {"bin_id": 42}, …}]}
-POST /remote-messenger/v1/clients/3f6c…/messages/981/ack
+POST /remote-messenger/clients/3f6c…/fetch      → {"messages": [{"id": "0197…", "type": "locate_bin", "body": {"bin_id": 42}, …}]}
+POST /remote-messenger/clients/3f6c…/messages/0197…/ack
 ```
 
 ## Why
@@ -33,7 +33,7 @@ A web application often has to hand work to something it can't call:
 
 The usual tools don't fit well here:
 
-| | Works through NAT | Per-client queue, ack and retry | Extra infrastructure |
+| | Works through NAT | Per-client messages, ack and retry | Extra infrastructure |
 |---|---|---|---|
 | Webhooks (`symfony/webhook`) | no, the receiver must be reachable | partly (retries by the sender) | none |
 | Mercure / SSE | yes | no, it's publish/subscribe without acknowledgement | a hub |
@@ -45,32 +45,30 @@ The application defines its messages (`PrintLabels`, `LocateBin`, `WeighLot`, �
 
 ## Features
 
-* **Messenger-native:** dispatch with a `ToClientStamp`; middleware, handlers, serialization and the failure
-  transport work as usual.
+* **Messenger-native:** dispatch with a `ToClientStamp`; middleware, handlers and routing work as usual.
 * **Outbound-only clients:** register, fetch (short or long poll), acknowledge, reject and reply over HTTPS
   with JSON. Clients can be written in any language; the protocol is specified below.
 * **No worker, no cron:** dispatching is a database insert in the request; fetching and expiry happen in the
   clients' requests. Runs on any host the application runs on, shared hosting included.
-* **One queue per client,** isolated: a client only ever sees and acknowledges its own messages.
-* **At-least-once delivery** with redelivery of unacknowledged messages, retry on reject, and **message
-  expiry** (a stale "print this label" must not print hours later).
+* **Isolated clients:** a client only ever sees and acknowledges its own messages.
+* **At-least-once delivery** with redelivery of unacknowledged messages, retry on reject, a limit on attempts,
+  and **message expiry** (a stale "print this label" must not print hours later).
+* **Message status:** the application can ask what became of a message (waiting, delivered, acknowledged with
+  its result, rejected with its reason, failed, expired) without keeping its own list of jobs.
 * **Replies and client events** come back as Messenger messages on the application's bus.
 * **Stable wire names** (`#[AsRemoteMessage('print_labels')]`): clients never see PHP class names, and
   classes can be renamed without breaking clients.
 * **Security through the host:** authentication is the application's firewall; voters decide who may own,
   consume from and send to a client. Optional admin approval of new clients.
-* **Pluggable queue storage** (Doctrine DBAL by default, through Messenger's public Doctrine transport
-  factory); other backends can be added without touching the protocol.
-* **Events** for delivery, acknowledgement, failure, expiry and client registration, so the application can
-  show job status or history.
+* **Transactional:** a message dispatched in a database transaction is only sent if the transaction commits.
+* **Events** for delivery, acknowledgement, rejection, failure, expiry and client registration.
 * Console commands (`remote-messenger:clients`, `remote-messenger:send`) for debugging.
 
 ## Requirements
 
 * PHP 8.2 or higher
 * Symfony 7.4 or higher (compatible with Symfony 8.0)
-* `symfony/messenger`, `symfony/doctrine-messenger`, `symfony/security-bundle`, `doctrine/orm` 3 and
-  `doctrine/doctrine-bundle`
+* `symfony/messenger`, `symfony/security-bundle`, `doctrine/orm` 3 and `doctrine/doctrine-bundle`
 * SQLite, MySQL/MariaDB or PostgreSQL
 
 ## Installation
@@ -126,7 +124,8 @@ class RemoteClient extends AbstractRemoteClient
 ```
 
 A client is identified by its owner together with its UUID, hence the named unique constraint, which a mapped
-superclass can't declare itself. Because the owner is a relation, renaming a user keeps their clients. The
+superclass can't declare itself. The id column has to be called `id`: the bundle's tables refer to it.
+Because the owner is a relation, renaming a user keeps their clients. The
 bundle creates clients with `new RemoteClient($uuid, $createdAt)` and then calls `setOwner()`, so keep that
 constructor.
 
@@ -144,9 +143,11 @@ final class RemoteClientRepository extends ServiceEntityRepository implements Re
 }
 ```
 
-Register the superclass mapping (or use `auto_mapping`) and create a migration as usual. The migration also
-creates Messenger's `messenger_messages` table that holds the queues: the bundle adds it to the schema Doctrine
-generates, so a schema diff never drops it.
+Register the bundle's mapping (or use `auto_mapping`) and create a migration as usual. Besides your client
+table it creates `remote_messages`, which holds the messages and what became of them, and
+`remote_received_messages`, the ids of the messages clients sent. Both refer to the client with
+`ON DELETE CASCADE`, so deleting a user deletes their clients and messages too (on SQLite, only if the
+application turns foreign keys on). The bundle's entities and your client entity must use the same entity manager.
 
 ```yaml
 # config/packages/doctrine.yaml
@@ -164,7 +165,7 @@ doctrine:
 framework:
   messenger:
     transports:
-      remote: 'remote-messenger://'   # per-client queues, in the connection set by remote_messenger.connection
+      remote: 'remote-messenger://'
     routing:
       App\Message\LocateBin: remote
 ```
@@ -216,9 +217,6 @@ remote_messenger:
 remote_messenger:
   client_class: App\Entity\RemoteClient
 
-  # The Doctrine DBAL connection whose messenger_messages table holds the client queues
-  connection: default
-
   # Who may register a new client: "open" (anyone the voter allows) or "approval" (new clients receive
   # nothing until RemoteClientManagerInterface::approve() was called, e.g. from an admin page)
   registration: open
@@ -232,6 +230,15 @@ remote_messenger:
 
   # A fetched message that is neither acknowledged nor rejected is delivered again after this many seconds
   redeliver_after_seconds: 120
+
+  # How often a message is delivered, after timeouts and rejects with a retry, before the bundle gives up on it
+  max_attempts: 3
+
+  # How long a message rejected with a retry waits before it is delivered again
+  retry_delay_seconds: 5
+
+  # How long finished messages can still be looked up, and repeated messages from clients are recognized
+  keep_finished_seconds: 604800
 
   # Default lifetime of a message without an ExpiresAfterStamp (null: never expires)
   default_ttl_seconds: null
@@ -261,8 +268,41 @@ Before queueing, the transport checks that the client exists, is approved and li
 `dispatch()` throws. A message without a `ToClientStamp` is refused rather than broadcast.
 
 `ToClientStamp` takes the client or its UUID; a UUID that several users registered is refused as ambiguous.
-The envelope `dispatch()` returns carries a `TransportMessageIdStamp` whose id is the message id the client
-sees, so the application can follow the message through the events below.
+The message is stored as the JSON the client will get, in the connection of your client entity: it takes part
+in an open transaction, and dispatching doesn't flush your entities. A message that can't be serialized fails
+here rather than at the client, and renaming its class later doesn't affect messages that are already waiting.
+
+The envelope `dispatch()` returns carries a `TransportMessageIdStamp` with the message's id. The id stays the
+same however often the message is delivered.
+
+### Following a message
+
+```php
+$id = $bus->dispatch(new LocateBin(42), [new ToClientStamp($client)])->last(TransportMessageIdStamp::class)->getId();
+
+// later, e.g. to show the job's status (MessageTrackerInterface $tracker)
+$message = $tracker->find($id);          // or findRecent($client)
+$message->getState();                    // MessageState::Queued, Delivered, Acknowledged, Rejected, Failed or Expired
+$message->getResult();                   // what the client sent with its acknowledgement
+$message->getReason();                   // why it rejected the message
+```
+
+| State | Meaning |
+|---|---|
+| `Queued` | waits for the client, for the first time or for a retry |
+| `Delivered` | the client fetched it and hasn't answered yet |
+| `Acknowledged` | the client did it |
+| `Rejected` | the client rejected it for good |
+| `Failed` | it was delivered `max_attempts` times without an answer |
+| `Expired` | its lifetime ended before the client answered |
+
+Nothing runs in the background: a message is marked as expired or failed when the client fetches or sends a
+heartbeat, or when the application looks (`find()`, `findRecent()`, `countPending()`). So the state is always
+right when you read it, even if the client has been offline for days. A message the client is working on
+doesn't expire before its reservation ends, and if the client acknowledges a message after it expired or
+failed, it becomes `Acknowledged`: the work was done.
+
+Finished messages are deleted after `keep_finished_seconds`, with the client's next heartbeat.
 
 ### Handling replies and client messages
 
@@ -277,10 +317,12 @@ final class BinLocatedHandler
 ```
 
 The stamps are passed to the handler as extra arguments (a `HandlerArgumentsStamp`); handlers that don't
-need them simply don't declare them. `RemoteClientManagerInterface::findByQueueName($from->queueName)` loads
-the client that sent the message.
+need them simply don't declare them. `RemoteClientManagerInterface::findByKey($from->clientKey)` loads the
+client that sent the message. To answer it, dispatch a message with `new ReplyToStamp($from->messageId)`.
 
-Route them to an async transport if handling is slow.
+Each message is handled once, even if the client repeats the request. The handler runs in the transaction that
+remembers the message's id: if it throws, its database changes are undone and the client can repeat the request.
+Route messages to an async transport if handling is slow.
 
 ### Knowing what happened
 
@@ -290,17 +332,23 @@ The bundle dispatches Symfony events the application can listen to:
 |---|---|
 | `ClientRegisteredEvent`, `ClientUpdatedEvent` | a client registered or changed its name, capabilities or metadata |
 | `MessageFetchedEvent` | a client received a message (again on each redelivery) |
-| `MessageAcknowledgedEvent` | the client acknowledged it, with its optional result |
-| `MessageRejectedEvent` | the client rejected it, with its reason and whether it will be retried |
-| `MessageExpiredEvent` | it expired before it was acknowledged, or its client was deleted; it is never delivered again |
+| `MessageAcknowledgedEvent` | the client acknowledged it |
+| `MessageRejectedEvent` | the client rejected it, and whether it will be retried |
+| `MessageFailedEvent` | it was delivered `max_attempts` times without an answer |
+| `MessageExpiredEvent` | it expired, or its client was deleted, before the client answered |
 
-Use them to show job status ("printed", "printer offline", "expired") or keep a history; the bundle itself
-keeps no history after a message is acknowledged.
+The message events carry the client and the `RemoteMessage` after the change. They are dispatched in the
+transaction that makes the change: if a listener throws, the change is undone and the client's next request
+makes it again. A listener that writes to the same database therefore never misses an outcome. `MessageFailedEvent` and
+`MessageExpiredEvent` come when somebody looks (see above), not at the moment the time runs out, and neither
+comes if the client's row is deleted by the database (`ON DELETE CASCADE`).
 
 ### Managing clients
 
 `RemoteClientManagerInterface` lists clients (per owner), tells whether one is online and how many messages wait
-for it, approves, renames and deletes them. Deleting a client drops its queue.
+for it, approves, renames and deletes them. `rename()` gives the client a label of its own, which the client's
+heartbeats don't overwrite; `getDisplayName()` returns the label or else the name the client gave itself.
+Deleting a client deletes its messages.
 
 ## Wire protocol (v1)
 
@@ -309,12 +357,12 @@ live in [`schema/`](schema/), and the test suite checks the server against them.
 
 ### Conventions
 
-* Base URL: the application's prefix plus `/v1`, e.g. `https://partdb.example.org/remote-messenger/v1`.
+* Base URL: the application's prefix, e.g. `https://partdb.example.org/remote-messenger`.
 * HTTPS, `Content-Type: application/json` on every request with a body; all state-changing requests are `POST`
   or `DELETE`.
 * Authentication is whatever the application's firewall expects, typically `Authorization: Bearer <token>`.
 * Each request carries `Remote-Messenger-Protocol: 1`. The server answers with the protocol versions it
-  supports in the same header; a missing or unsupported version gets `400`.
+  supports in the same header; a missing or unsupported version gets `400`. The path has no version.
 * Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details
   (`application/problem+json`) with a stable `type`: `urn:remote-messenger:error:` followed by one of the
   names in [Status codes](#status-codes), e.g. `urn:remote-messenger:error:client-not-approved`. Errors the
@@ -340,7 +388,7 @@ the same UUID updates the client.
 | `POST /clients/{uuid}/messages/{id}/reject` | Reject a message, with a reason; optionally ask for a retry |
 | `POST /clients/{uuid}/messages/{id}/extend` | Still working on it: postpone redelivery |
 | `POST /clients/{uuid}/messages` | Send a message to the application (a reply or a client event) |
-| `DELETE /clients/{uuid}` | Unregister and drop the queue |
+| `DELETE /clients/{uuid}` | Unregister and delete its messages |
 
 #### Register: `PUT /clients/{uuid}`
 
@@ -376,18 +424,24 @@ approves it; it should keep sending heartbeats.
 #### Fetch: `POST /clients/{uuid}/fetch`
 
 ```json
-{"wait_seconds": 20, "max_messages": 10}
+{"wait_seconds": 20, "max_messages": 10, "holding": []}
 ```
 
-Both fields are optional: `wait_seconds` defaults to 0 (answer at once), `max_messages` to 10 (at most 100).
+All fields are optional: `wait_seconds` defaults to 0 (answer at once), `max_messages` to 10 (at most 100).
 The server answers as soon as at least one message is available, or after `wait_seconds` (capped by
 `long_poll_max_seconds`) with an empty list. A fetch also counts as a heartbeat for the online state.
+
+`holding` lists the ids of the messages the client is still working on (at most 1000). Their reservations are
+renewed, and every other message it was given is delivered again at once instead of after
+`redeliver_after_seconds`. So a client that restarted, or never got the answer to its last fetch, sends an
+empty list and loses no time. A client that sends `holding` must make one fetch at a time. Without the field
+nothing changes.
 
 ```json
 {
   "messages": [
     {
-      "id": "981",
+      "id": "0197a3c2-7b1e-7c55-9d3a-5f0e6b8a4d21",
       "type": "locate_bin",
       "body": {"bin_id": 42},
       "created_at": "2026-12-08T13:00:00Z",
@@ -400,14 +454,18 @@ The server answers as soon as at least one message is available, or after `wait_
 ```
 
 `body` is the message object normalized with the Symfony Serializer (property names in snake_case).
-`expires_at` is `null` for a message that never expires. `reply_to` is the id from a `ReplyToStamp` the
-application put on the message, if any.
+`expires_at` is `null` for a message that never expires. `reply_to` is the id of the client's message this one
+answers, if any.
 
 A fetched message is reserved for `redeliver_after_seconds`. Without an ack, reject or extend in that time it
-is delivered again with the same `id`. Delivery is **at least once**, so clients must remember recently
-handled ids and not act twice on the same id (for a printer: don't print the same label twice).
-`attempt` counts the retries after a reject with `retry: true` (1 for the first delivery); such a retry is a
-new delivery with a new `id`.
+is delivered again. `id` stays the same and `attempt` counts the deliveries, this one included. After
+`max_attempts` deliveries the server gives up.
+
+Delivery is **at least once**: a client must remember the ids it acknowledged or rejected for good, and when one
+is delivered again (its answer got lost), repeat the answer instead of the work (for a printer: don't print the
+same label twice). A client that keeps those ids on disk is safe across restarts too. After a reject with `retry: true` it
+forgets the id, because it wants the message again. With an `attempt` above 1 and an id it doesn't know, the
+client may have done the work before it crashed.
 
 #### Acknowledge: `POST /clients/{uuid}/messages/{id}/ack`
 
@@ -415,9 +473,9 @@ new delivery with a new `id`.
 {"result": {"printed": 3}}
 ```
 
-`result` is optional application data, passed on in `MessageAcknowledgedEvent`. Answer `204`. An id that
-isn't in this client's queue (already acknowledged, expired, or another client's) also answers `204` and
-changes nothing, so a retried request is harmless and nothing leaks about other queues.
+`result` is optional application data, stored with the message for the application. Answer `204`. An id the
+client was never given, or that is finished and forgotten, also answers `204` and changes nothing, so a
+repeated request is harmless and nothing leaks about other clients.
 
 #### Reject: `POST /clients/{uuid}/messages/{id}/reject`
 
@@ -425,37 +483,39 @@ changes nothing, so a retried request is harmless and nothing leaks about other 
 {"reason": "Printer ql810 is out of labels", "retry": false}
 ```
 
-Both fields are optional. `retry: true` queues the message again, with a new id, after the delay of the
-transport's retry strategy (`framework.messenger.transports.<name>.retry_strategy`), as long as that allows
-another retry; `retry: false`, or no retries left, ends it. A message that ends this way goes to the
-transport's failure transport (`framework.messenger.failure_transport`, or the transport's own
-`failure_transport`), if there is one, as Messenger does for messages whose handling failed: with a
-`SentToFailureTransportStamp` and an `ErrorDetailsStamp` holding the client's reason, so
-`messenger:failed:show` lists it. (`messenger:failed:retry` would handle it in the application instead of
-sending it to the client again; remove it with `messenger:failed:remove` or dispatch it anew.) Either way the
-bundle dispatches `MessageRejectedEvent` (with `willRetry`). Answer `204`; an id that isn't in this client's
-queue gets `404` (`message-not-found`).
+Both fields are optional. `retry: true` delivers the message again after `retry_delay_seconds`, with the same
+id, unless it was already delivered `max_attempts` times. `retry: false`, or no attempts left, ends it. Answer
+`204`; a message the client isn't working on gets `404` (`message-not-found`).
 
 #### Extend: `POST /clients/{uuid}/messages/{id}/extend`
 
 No body. For long work: keeps the message reserved for another `redeliver_after_seconds` from now, without
 acknowledging it; call it again before that runs out. Answer `204`, or `404` (`message-not-found`) if the
-message is gone (acknowledged, expired, or already delivered again after the reservation ran out).
+message is finished or waits for a retry.
 
 #### Send to the application: `POST /clients/{uuid}/messages`
 
 ```json
-{"type": "bin_located", "body": {"bin_id": 42, "found": true}, "in_reply_to": "981"}
+{
+  "id": "5b0c9a52-3f6e-4d0b-8a63-2f1f6f0f7c14",
+  "type": "bin_located",
+  "body": {"bin_id": 42, "found": true},
+  "in_reply_to": "0197a3c2-7b1e-7c55-9d3a-5f0e6b8a4d21"
+}
 ```
+
+`id` is a UUID the client generates for each message. If it doesn't get an answer it repeats the request with
+the same id: the application handles the message once.
 
 Only types marked `inbound: true` are accepted (others get `422`, `unknown-message-type`); a body that doesn't
 denormalize into the message class gets `422` (`invalid-body`). The message is dispatched on the
-application's default bus with a `FromClientStamp`; `in_reply_to` becomes a `ReplyToStamp`. Answer `202`.
+application's default bus with a `FromClientStamp`. `in_reply_to` is optional and becomes a `ReplyToStamp`; it
+must be a message this client was given (`422`, `unknown-in-reply-to`, otherwise). Answer `202`.
 The client must be approved (`409` otherwise).
 
 #### Unregister: `DELETE /clients/{uuid}`
 
-Answer `204`. Pending messages are dropped and reported as expired.
+Answer `204`. The client's messages are deleted; those that weren't finished are reported as expired.
 
 ### Status codes
 
@@ -467,7 +527,7 @@ Answer `204`. Pending messages are dropped and reported as expired.
 | `404` | `message-not-found` | Unknown message (on reject or extend): forget it |
 | `409` | `client-not-approved` | The client isn't approved yet; keep sending heartbeats |
 | `413` | `body-too-large`, `metadata-too-large` | Body or `metadata` too large |
-| `422` | `invalid-body`, `invalid-client-uuid`, `unknown-message-type` | Fix the request |
+| `422` | `invalid-body`, `invalid-client-uuid`, `unknown-message-type`, `unknown-in-reply-to` | Fix the request |
 | `429`, `503` | (from the application) | Back off (honour `Retry-After`) |
 | `500` | `server-error` | Retry later |
 
@@ -484,9 +544,10 @@ Answer `204`. Pending messages are dropped and reported as expired.
   `RemoteClientVoter` grants all of them to the client's owner only (`isOwnedBy()`). Add voters to grant more (for example to
   share a client with a group); to require more (for example a permission), replace the
   `RemoteMessenger\Security\RemoteClientVoter` service or use the `unanimous` access decision strategy.
-* **Isolation:** each client has its own queue; acknowledging, rejecting or extending checks that the message
-  belongs to the client's queue (the Doctrine transport alone acknowledges by id).
-* **Content:** message bodies are stored in the application's database until acknowledged. Don't put
+* **Isolation:** every change names the client, so acknowledging, rejecting, extending and replying only work with the
+  client's own messages.
+* **Content:** message bodies and results are stored in the application's database until
+  `keep_finished_seconds` after the message is finished. Don't put
   secrets in them; send references the client can fetch with its own permissions.
 * **Limits** on body and metadata size, long-poll time and messages per fetch (100); combine with
   `symfony/rate-limiter` for request rates.
@@ -497,36 +558,38 @@ Answer `204`. Pending messages are dropped and reported as expired.
 sequenceDiagram
     autonumber
     participant App as Application (request)
-    participant DB as messenger_messages<br/>one queue per client
+    participant DB as remote_messages
     participant Client as Remote client<br/>(behind NAT)
 
     Client->>App: PUT /clients/{uuid} (register, heartbeat)
-    App->>DB: $bus->dispatch(msg, ToClientStamp)<br/>INSERT into the client's queue
+    App->>DB: $bus->dispatch(msg, ToClientStamp)<br/>INSERT (queued)
     Client->>App: POST /fetch (long poll)
-    App->>DB: receive from the client's queue
+    App->>DB: reserve the client's messages (delivered)
     App-->>Client: messages
-    Note over Client: handles the message,<br/>skips ids it already handled
+    Note over Client: handles the message,<br/>skips ids it already answered
     Client->>App: POST /messages/{id}/ack
-    App->>DB: delete the message
+    App->>DB: store the result (acknowledged)
     Client->>App: POST /messages (reply)
     Note over App: dispatched on the bus<br/>with a FromClientStamp
 ```
 
-* The `remote-messenger://` transport is a send-only Messenger transport. For each client it uses a Doctrine
-  transport created through Messenger's public `DoctrineTransportFactory`, with its own `queue_name` (random,
-  stored with the client), all in the shared `messenger_messages` table. No consumer process runs: the fetch
-  endpoint receives from the client's queue inside the client's request. Messages are stored with
-  Messenger's configured serializer and normalized to JSON only when a client fetches them.
-* Expiry and online state are checked when they're needed (on fetch, on listing clients); nothing runs in
-  the background. Long polling checks the queue once a second while it waits.
-* The queue storage sits behind `QueueStorageInterface`, so other backends (for example Redis) can be added
-  later without changing the protocol.
+* The `remote-messenger://` transport is a send-only Messenger transport: it writes the message to
+  `remote_messages`. No consumer process runs: the fetch endpoint reads the client's messages inside the
+  client's request.
+* **Why not Messenger's Doctrine transport?** It is made for workers. It doesn't count redeliveries after a timeout, gives
+  a retried message a new id, keeps nothing about finished messages and stores PHP-serialized objects. A
+  message to a remote client needs all four the other way round.
+* The table is mapped as a read-only entity, for migrations and queries. The bundle writes it with single
+  `UPDATE` statements that name the state they start from, so of two concurrent requests only one succeeds, without
+  database-specific locks.
+* Expiry and online state are checked when they're needed; nothing runs in the background.
+  Long polling checks for messages once a second while it waits.
 
 ## Roadmap
 
-* **v1:** the protocol above, Doctrine storage, events, console commands and JSON Schemas (done in this
+* **v1:** the protocol above, message status, events, console commands and JSON Schemas (done in this
   draft); still to do: a profiler panel, a minimal reference client used in the tests, docs under `docs/`.
-* **Later, optional:** waking waiting fetches with PostgreSQL `LISTEN/NOTIFY` instead of checking the queue
+* **Later, optional:** waking waiting fetches with PostgreSQL `LISTEN/NOTIFY` instead of checking
   once a second; a push wake-up (Mercure or SSE) so clients don't need to hold a long poll; message priorities;
   ready-made Twig components for a client list and approval page.
 

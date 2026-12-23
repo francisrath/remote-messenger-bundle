@@ -15,13 +15,8 @@ return static function (ContainerConfigurator $container): void {
         'php_errors' => ['log' => true],
         'property_info' => ['enabled' => true],
         'messenger' => [
-            'failure_transport' => 'failed',
             'transports' => [
-                'failed' => 'in-memory://',
-                'remote' => [
-                    'dsn' => 'remote-messenger://',
-                    'retry_strategy' => ['max_retries' => 2, 'delay' => 0],
-                ],
+                'remote' => 'remote-messenger://',
             ],
             'routing' => [
                 LocateBin::class => 'remote',
