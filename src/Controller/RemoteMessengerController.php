@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace RemoteMessenger\Controller;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Client\RemoteClientManager;
 use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\Entity\AbstractRemoteClient;
 use RemoteMessenger\Entity\RemoteClientInterface;
+use RemoteMessenger\Event\MessageReceivedEvent;
 use RemoteMessenger\Exception\ProblemException;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
 use RemoteMessenger\Security\RemoteClientVoter;
@@ -40,6 +42,7 @@ final class RemoteMessengerController
         private readonly MessageBusInterface $bus,
         private readonly TokenStorageInterface $tokenStorage,
         private readonly AuthorizationCheckerInterface $authorizationChecker,
+        private readonly EventDispatcherInterface $events,
         private readonly string $registration,
         private readonly int $longPollMaxSeconds,
         private readonly int $onlineWindowSeconds,
@@ -255,8 +258,9 @@ final class RemoteMessengerController
         if (null !== $replyTo) {
             $stamps[] = $replyTo;
         }
-        $this->delivery->receiveOnce($client, $id, function () use ($message, $stamps): void {
-            $this->bus->dispatch($message, $stamps);
+        $this->delivery->receiveOnce($client, $id, function () use ($client, $message, $stamps): void {
+            $envelope = $this->bus->dispatch($message, $stamps);
+            $this->events->dispatch(new MessageReceivedEvent($client, $envelope));
         });
         $this->clients->markSeen($client);
 

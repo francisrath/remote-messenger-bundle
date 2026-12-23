@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RemoteMessenger\DependencyInjection;
 
 use RemoteMessenger\Message\RemoteMessageRegistry;
+use RemoteMessenger\Profiler\RemoteMessengerCollector;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Exception\InvalidArgumentException;
@@ -33,5 +34,9 @@ final class RemoteMessagePass implements CompilerPassInterface
         }
 
         $container->getDefinition(RemoteMessageRegistry::class)->setArgument('$types', $types);
+
+        if (!$container->hasDefinition('profiler')) {
+            $container->removeDefinition(RemoteMessengerCollector::class);
+        }
     }
 }

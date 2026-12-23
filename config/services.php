@@ -13,6 +13,7 @@ use RemoteMessenger\EventListener\ProtocolSubscriber;
 use RemoteMessenger\Message\MessageTrackerInterface;
 use RemoteMessenger\Message\RemoteMessageRegistry;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
+use RemoteMessenger\Profiler\RemoteMessengerCollector;
 use RemoteMessenger\Security\RemoteClientVoter;
 use RemoteMessenger\Transport\RemoteMessengerTransportFactory;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
@@ -105,6 +106,7 @@ return static function (ContainerConfigurator $container): void {
             service('messenger.default_bus'),
             service('security.token_storage'),
             service('security.authorization_checker'),
+            service('event_dispatcher'),
             param('remote_messenger.registration'),
             param('remote_messenger.long_poll_max_seconds'),
             param('remote_messenger.online_window_seconds'),
@@ -131,4 +133,11 @@ return static function (ContainerConfigurator $container): void {
             service('messenger.default_bus'),
         ])
         ->tag('console.command');
+
+    // Removed by RemoteMessagePass unless the profiler is enabled
+    $services->set(RemoteMessengerCollector::class)
+        ->args([service(RemoteMessageRegistryInterface::class)])
+        ->tag('data_collector', ['id' => 'remote_messenger', 'template' => RemoteMessengerCollector::getTemplate(), 'priority' => 200])
+        ->tag('kernel.event_subscriber')
+        ->tag('kernel.reset', ['method' => 'reset']);
 };

@@ -11,6 +11,7 @@ use RemoteMessenger\Event\MessageAcknowledgedEvent;
 use RemoteMessenger\Event\MessageExpiredEvent;
 use RemoteMessenger\Event\MessageFailedEvent;
 use RemoteMessenger\Event\MessageFetchedEvent;
+use RemoteMessenger\Event\MessageQueuedEvent;
 use RemoteMessenger\Event\MessageRejectedEvent;
 use RemoteMessenger\Message\MessageTrackerInterface;
 use Symfony\Component\Clock\ClockInterface;
@@ -46,7 +47,11 @@ final class MessageDelivery implements MessageTrackerInterface
     {
         $id = Uuid::v7()->toRfc4122();
         $now = $this->clock->now();
-        $this->store->insert($client, $id, $type, $body, $replyTo, $now, null !== $ttlSeconds ? $now->modify(\sprintf('+%d seconds', $ttlSeconds)) : null);
+        $expiresAt = null !== $ttlSeconds ? $now->modify(\sprintf('+%d seconds', $ttlSeconds)) : null;
+        $this->store->transactional(function () use ($client, $id, $type, $body, $replyTo, $now, $expiresAt): void {
+            $this->store->insert($client, $id, $type, $body, $replyTo, $now, $expiresAt);
+            $this->events->dispatch(new MessageQueuedEvent($client, $this->message($id)));
+        });
 
         return $id;
     }

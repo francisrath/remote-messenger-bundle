@@ -62,7 +62,7 @@ The application defines its messages (`PrintLabels`, `LocateBin`, `WeighLot`, â€
   consume from and send to a client. Optional admin approval of new clients.
 * **Transactional:** a message dispatched in a database transaction is only sent if the transaction commits.
 * **Events** for delivery, acknowledgement, rejection, failure, expiry and client registration.
-* Console commands (`remote-messenger:clients`, `remote-messenger:send`) for debugging.
+* A web profiler panel and console commands (`remote-messenger:clients`, `remote-messenger:send`) for debugging.
 
 ## Requirements
 
@@ -331,13 +331,16 @@ The bundle dispatches Symfony events the application can listen to:
 | Event | When |
 |---|---|
 | `ClientRegisteredEvent`, `ClientUpdatedEvent` | a client registered or changed its name, capabilities or metadata |
+| `MessageQueuedEvent` | the application queued a message for a client |
 | `MessageFetchedEvent` | a client received a message (again on each redelivery) |
 | `MessageAcknowledgedEvent` | the client acknowledged it |
 | `MessageRejectedEvent` | the client rejected it, and whether it will be retried |
 | `MessageFailedEvent` | it was delivered `max_attempts` times without an answer |
+| `MessageReceivedEvent` | a client sent a message to the application and it was dispatched on the bus (not for a repeated one) |
 | `MessageExpiredEvent` | it expired, or its client was deleted, before the client answered |
 
-The message events carry the client and the `RemoteMessage` after the change. They are dispatched in the
+The message events carry the client and the `RemoteMessage` after the change (`MessageReceivedEvent`: the
+envelope from the bus). They are dispatched in the
 transaction that makes the change: if a listener throws, the change is undone and the client's next request
 makes it again. A listener that writes to the same database therefore never misses an outcome. `MessageFailedEvent` and
 `MessageExpiredEvent` come when somebody looks (see above), not at the moment the time runs out, and neither
@@ -349,6 +352,15 @@ comes if the client's row is deleted by the database (`ON DELETE CASCADE`).
 for it, approves, renames and deletes them. `rename()` gives the client a label of its own, which the client's
 heartbeats don't overwrite; `getDisplayName()` returns the label or else the name the client gave itself.
 Deleting a client deletes its messages.
+
+### Debugging
+
+* With the web profiler (`symfony/web-profiler-bundle`, usually in dev), a **Remote Messenger** panel shows per
+  request which endpoint a client called and its answer (status and problem type), the messages queued for
+  clients (type, client, id, expiry), what became of messages (fetched, acknowledged, rejected, failed, expired)
+  and the messages clients sent to the application. Without the profiler the panel's collector isn't registered.
+* `bin/console remote-messenger:clients` lists the clients with their state and pending messages;
+  `bin/console remote-messenger:send <uuid> <type> '<json body>'` queues a message for a client.
 
 ## Wire protocol (v1)
 
@@ -588,7 +600,8 @@ sequenceDiagram
 ## Roadmap
 
 * **v1:** the protocol above, message status, events, console commands and JSON Schemas (done in this
-  draft); still to do: a profiler panel, a minimal reference client used in the tests, docs under `docs/`.
+  draft), and the web profiler panel; still to do: a minimal reference client used in the tests, docs under
+  `docs/`.
 * **Later, optional:** waking waiting fetches with PostgreSQL `LISTEN/NOTIFY` instead of checking
   once a second; a push wake-up (Mercure or SSE) so clients don't need to hold a long poll; message priorities;
   ready-made Twig components for a client list and approval page.

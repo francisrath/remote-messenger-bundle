@@ -1,0 +1,88 @@
+{% extends '@WebProfiler/Profiler/layout.html.twig' %}
+
+{# @var collector \RemoteMessenger\Profiler\RemoteMessengerCollector #}
+
+{% block toolbar %}
+    {% if collector.endpoint or collector.records|length > 0 %}
+        {% set status_color = collector.endpoint and collector.endpoint.status >= 400 ? 'red' : '' %}
+        {% set text %}
+            {% if collector.endpoint %}
+                <div class="sf-toolbar-info-piece">
+                    <b>Endpoint</b>
+                    <span>{{ collector.endpoint.name }} → {{ collector.endpoint.status }}{{ collector.endpoint.problem ? ' (' ~ collector.endpoint.problem ~ ')' }}</span>
+                </div>
+            {% endif %}
+            <div class="sf-toolbar-info-piece">
+                <b>Remote messages</b>
+                <span class="sf-toolbar-status">{{ collector.records|length }}</span>
+            </div>
+        {% endset %}
+        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', {link: profiler_url, status: status_color, icon: include('@RemoteMessenger/profiler/icon.svg') ~ '<span class="sf-toolbar-value">' ~ collector.records|length ~ '</span>', text: text}) }}
+    {% endif %}
+{% endblock %}
+
+{% block menu %}
+    <span class="label{{ collector.endpoint is null and collector.records is empty ? ' disabled' }}">
+        <span class="icon">{{ include('@RemoteMessenger/profiler/icon.svg') }}</span>
+        <strong>Remote Messenger</strong>
+        {% if collector.records|length > 0 %}
+            <span class="count">{{ collector.records|length }}</span>
+        {% endif %}
+    </span>
+{% endblock %}
+
+{% block panel %}
+    <h2>Remote Messenger</h2>
+
+    {% if collector.endpoint %}
+        <div class="metrics">
+            <div class="metric">
+                <span class="value">{{ collector.endpoint.name }}</span>
+                <span class="label">Endpoint</span>
+            </div>
+            <div class="metric">
+                <span class="value">{{ collector.endpoint.status }}</span>
+                <span class="label">Status</span>
+            </div>
+            {% if collector.endpoint.problem %}
+                <div class="metric">
+                    <span class="value">{{ collector.endpoint.problem }}</span>
+                    <span class="label">Problem type</span>
+                </div>
+            {% endif %}
+            {% if collector.endpoint.client %}
+                <div class="metric">
+                    <span class="value">{{ collector.endpoint.client }}</span>
+                    <span class="label">Client</span>
+                </div>
+            {% endif %}
+        </div>
+    {% endif %}
+
+    <h3>Messages and clients</h3>
+    {% if collector.records is empty %}
+        <div class="empty"><p>Nothing was sent to or received from remote clients during this request.</p></div>
+    {% else %}
+        <table>
+            <thead>
+                <tr><th>Action</th><th>Direction</th><th>Client</th><th>Type</th><th>Id</th><th>Details</th></tr>
+            </thead>
+            <tbody>
+                {% for record in collector.records %}
+                    <tr>
+                        <td>{{ record.action }}</td>
+                        <td>{{ record.direction }}</td>
+                        <td>{{ record.client_name ?: '(unnamed)' }}<br><small>{{ record.client }}</small></td>
+                        <td>{{ record.type ?? '' }}</td>
+                        <td>{{ record.id ?? '' }}</td>
+                        <td>
+                            {% for key, value in record.details|filter(v => v is not null) %}
+                                <b>{{ key }}</b>: {{ value is same as(true) ? 'yes' : (value is same as(false) ? 'no' : value) }}{% if not loop.last %}<br>{% endif %}
+                            {% endfor %}
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+{% endblock %}

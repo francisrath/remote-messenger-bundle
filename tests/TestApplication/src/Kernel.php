@@ -9,6 +9,8 @@ use RemoteMessenger\RemoteMessengerBundle;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Bundle\SecurityBundle\SecurityBundle;
+use Symfony\Bundle\TwigBundle\TwigBundle;
+use Symfony\Bundle\WebProfilerBundle\WebProfilerBundle;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 
 final class Kernel extends BaseKernel
@@ -20,6 +22,8 @@ final class Kernel extends BaseKernel
         yield new FrameworkBundle();
         yield new SecurityBundle();
         yield new DoctrineBundle();
+        yield new TwigBundle();
+        yield new WebProfilerBundle();
         yield new RemoteMessengerBundle();
     }
 
