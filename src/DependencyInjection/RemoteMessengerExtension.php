@@ -21,7 +21,7 @@ final class RemoteMessengerExtension extends Extension implements PrependExtensi
     public function prepend(ContainerBuilder $container): void
     {
         foreach (array_reverse($container->getExtensionConfig($this->getAlias())) as $config) {
-            if (isset($config['client_class'])) {
+            if (\is_array($config) && isset($config['client_class'])) {
                 $container->prependExtensionConfig('doctrine', ['orm' => ['resolve_target_entities' => [
                     RemoteClientInterface::class => $container->getParameterBag()->resolveValue($config['client_class']),
                 ]]]);
