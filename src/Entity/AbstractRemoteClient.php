@@ -8,7 +8,7 @@ use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 
 /**
- * Extend this in your application: add an id and the owner (see RemoteClientInterface::setOwner()), and a
+ * Extend this in your application: add an id (in a column named "id") and the owner (see RemoteClientInterface::setOwner()), and a
  * named unique constraint on the owner and uuid columns, e.g.
  * #[ORM\UniqueConstraint(name: 'remote_client_owner_uuid', columns: ['owner_id', 'uuid'])]
  *
@@ -20,11 +20,14 @@ abstract class AbstractRemoteClient implements RemoteClientInterface
     #[ORM\Column(name: 'uuid', type: Types::STRING, length: 36)]
     protected string $uuid;
 
-    #[ORM\Column(name: 'queue_name', type: Types::STRING, length: 64, unique: true)]
-    protected string $queueName;
+    #[ORM\Column(name: 'client_key', type: Types::STRING, length: 32, unique: true)]
+    protected string $key;
 
     #[ORM\Column(name: 'name', type: Types::STRING, length: 255)]
     protected string $name = '';
+
+    #[ORM\Column(name: 'label', type: Types::STRING, length: 255, nullable: true)]
+    protected ?string $label = null;
 
     #[ORM\Column(name: 'software_name', type: Types::STRING, length: 100, nullable: true)]
     protected ?string $softwareName = null;
@@ -53,7 +56,7 @@ abstract class AbstractRemoteClient implements RemoteClientInterface
     {
         $this->uuid = $uuid;
         $this->createdAt = $createdAt;
-        $this->queueName = 'remote_messenger.'.bin2hex(random_bytes(16));
+        $this->key = bin2hex(random_bytes(16));
     }
 
     public function getUuid(): string
@@ -61,9 +64,9 @@ abstract class AbstractRemoteClient implements RemoteClientInterface
         return $this->uuid;
     }
 
-    public function getQueueName(): string
+    public function getKey(): string
     {
-        return $this->queueName;
+        return $this->key;
     }
 
     public function getName(): string
@@ -74,6 +77,21 @@ abstract class AbstractRemoteClient implements RemoteClientInterface
     public function setName(string $name): void
     {
         $this->name = $name;
+    }
+
+    public function getLabel(): ?string
+    {
+        return $this->label;
+    }
+
+    public function setLabel(?string $label): void
+    {
+        $this->label = $label;
+    }
+
+    public function getDisplayName(): string
+    {
+        return $this->label ?? $this->name;
     }
 
     public function getSoftwareName(): ?string

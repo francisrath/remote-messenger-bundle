@@ -11,6 +11,7 @@ use RemoteMessenger\Tests\TestApplication\Log\RecordingLogger;
 use JsonSchema\Validator;
 use RemoteMessenger\Client\RemoteClientManagerInterface;
 use RemoteMessenger\Entity\RemoteClientInterface;
+use RemoteMessenger\Message\MessageTrackerInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Clock\MockClock;
@@ -37,15 +38,16 @@ abstract class FunctionalTestCase extends WebTestCase
 
         $connection = static::getContainer()->get('doctrine.dbal.default_connection');
         \assert($connection instanceof Connection);
+        $connection->executeStatement('DELETE FROM remote_messages');
+        $connection->executeStatement('DELETE FROM remote_received_messages');
         $connection->executeStatement('DELETE FROM remote_clients');
-        $connection->executeStatement('DELETE FROM messenger_messages');
         $connection->executeStatement('DELETE FROM users');
         $connection->insert('users', ['username' => 'alice']);
         $connection->insert('users', ['username' => 'bob']);
 
         $dispatcher = static::getContainer()->get('event_dispatcher');
         \assert($dispatcher instanceof EventDispatcherInterface);
-        foreach (['ClientRegistered', 'ClientUpdated', 'MessageFetched', 'MessageAcknowledged', 'MessageRejected', 'MessageExpired'] as $event) {
+        foreach (['ClientRegistered', 'ClientUpdated', 'MessageFetched', 'MessageAcknowledged', 'MessageRejected', 'MessageFailed', 'MessageExpired'] as $event) {
             $dispatcher->addListener('RemoteMessenger\\Event\\'.$event.'Event', function (object $event): void {
                 $this->events[] = $event;
             });
@@ -75,7 +77,7 @@ abstract class FunctionalTestCase extends WebTestCase
         if (\is_array($body)) {
             $body = json_encode($body, \JSON_THROW_ON_ERROR);
         }
-        $this->browser->request($method, '/remote-messenger/v1'.$path, server: $server, content: $body);
+        $this->browser->request($method, '/remote-messenger'.$path, server: $server, content: $body);
 
         $content = (string) $this->browser->getResponse()->getContent();
         if ('' === $content) {
@@ -171,6 +173,14 @@ abstract class FunctionalTestCase extends WebTestCase
         return $bus->dispatch($message, $stamps);
     }
 
+    protected function tracker(): MessageTrackerInterface
+    {
+        $tracker = static::getContainer()->get(MessageTrackerInterface::class);
+        \assert($tracker instanceof MessageTrackerInterface);
+
+        return $tracker;
+    }
+
     protected function clock(): MockClock
     {
         $clock = static::getContainer()->get('clock');
@@ -192,7 +202,7 @@ abstract class FunctionalTestCase extends WebTestCase
     }
 
     /**
-     * @param array<string, int> $body
+     * @param array<string, mixed> $body
      *
      * @return list<array{id: string, type: string, body: array<string, mixed>, created_at: string, expires_at: ?string, attempt: int, reply_to: ?string}>
      */

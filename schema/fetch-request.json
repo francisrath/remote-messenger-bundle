@@ -16,6 +16,17 @@
       "minimum": 1,
       "maximum": 100,
       "default": 10
+    },
+    "holding": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 1000,
+      "items": {
+        "type": "string"
+      },
+      "description": "The ids of the messages the client is still working on; every other message it was given is delivered again at once. Leave it out to change nothing."
     }
   }
 }

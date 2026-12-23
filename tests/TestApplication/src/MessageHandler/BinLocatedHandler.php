@@ -14,9 +14,13 @@ final class BinLocatedHandler
 {
     /** @var list<array{BinLocated, FromClientStamp, ?ReplyToStamp}> */
     public array $handled = [];
+    public bool $fail = false;
 
     public function __invoke(BinLocated $message, FromClientStamp $from, ?ReplyToStamp $replyTo = null): void
     {
+        if ($this->fail) {
+            throw new \RuntimeException('The application is out of order');
+        }
         $this->handled[] = [$message, $from, $replyTo];
     }
 }

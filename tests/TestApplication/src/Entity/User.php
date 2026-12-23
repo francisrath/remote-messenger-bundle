@@ -26,6 +26,11 @@ class User implements UserInterface
         return $this->id;
     }
 
+    public function rename(string $username): void
+    {
+        $this->username = $username;
+    }
+
     public function getUserIdentifier(): string
     {
         \assert('' !== $this->username);

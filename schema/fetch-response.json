@@ -23,8 +23,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "minLength": 1,
-            "description": "Stable while the message is redelivered; clients dedupe by it"
+            "description": "The same each time the message is delivered; clients remember the ids they answered",
+            "format": "uuid"
           },
           "type": {
             "type": "string",
@@ -47,7 +47,7 @@
           "attempt": {
             "type": "integer",
             "minimum": 1,
-            "description": "1 + the number of retries after a reject with retry: true"
+            "description": "How often the message was delivered, this time included"
           },
           "reply_to": {
             "type": [

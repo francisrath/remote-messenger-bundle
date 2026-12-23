@@ -24,3 +24,9 @@ parameters:
         -
             identifier: property.uninitialized
             path: tests/TestApplication/src/Entity/RemoteClient.php
+        # Only Doctrine creates these, from rows the MessageStore wrote
+        -
+            identifier: property.uninitialized
+            paths:
+                - src/Entity/RemoteMessage.php
+                - src/Entity/ReceivedMessage.php

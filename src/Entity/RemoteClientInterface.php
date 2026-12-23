@@ -27,11 +27,24 @@ interface RemoteClientInterface
     public function isOwnedBy(UserInterface $user): bool;
 
     /**
-     * The name of the client's queue, unique among all clients. Also identifies the client in stamps.
+     * A random key, unique among all clients (a UUID is only unique per owner). Identifies the client in stamps.
      */
-    public function getQueueName(): string;
+    public function getKey(): string;
 
+    /**
+     * The name the client gave itself; it sends it with every heartbeat.
+     */
     public function getName(): string;
+
+    /**
+     * The name the application gave the client (RemoteClientManagerInterface::rename()), if any.
+     */
+    public function getLabel(): ?string;
+
+    /**
+     * The label, or the client's own name if it has none.
+     */
+    public function getDisplayName(): string;
 
     public function getSoftwareName(): ?string;
 

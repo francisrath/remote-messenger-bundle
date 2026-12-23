@@ -21,20 +21,27 @@ README.md is the design and the wire protocol (v1). It is the spec: change it fi
   docs site under `docs/` later, UPGRADE.md once released.
 - Improvements over them: JSON Schemas for the protocol in `schema/`, checked by tests; CI against SQLite,
   MariaDB and PostgreSQL; RFC 9457 problem responses; protocol version header.
-- Queues: one Doctrine transport per client, created through Messenger's public `DoctrineTransportFactory`
-  (`queue_name` per client, shared `messenger_messages` table). Never use the `@internal` Doctrine
-  `Connection` directly. No worker, no cron: everything happens in requests.
-- At-least-once delivery; clients dedupe by message id (the Doctrine row id, stable across redelivery after
-  a timeout). Message expiry is enforced on fetch. `attempt` counts retries after reject (RedeliveryStamp):
-  the Doctrine transport can't count timeout redeliveries.
-- The queue connection is bundle config (`remote_messenger.connection`), not the DSN: the fetch endpoint has to
-  know it without a transport. The DSN is just `remote-messenger://`.
+- Messages live in the bundle's own table `remote_messages` (a read-only entity for the schema and for reading;
+  `MessageStore` writes it with DBAL). Messenger is only used for dispatching. Its Doctrine transport was dropped
+  as storage: no count of timeout redeliveries, a new id per retry, no status after ack, PHP-serialized bodies.
+- State changes are single UPDATEs that name the state they start from; no locks, no platform-specific SQL.
+  Never flush the application's entity manager while dispatching.
+- A change and its event share a transaction, so a failing listener undoes the change.
+- No worker, no cron: messages expire or fail when somebody looks (fetch, heartbeat, `MessageTrackerInterface`).
+  Finished messages are purged with the client's heartbeat.
+- At-least-once delivery both ways: the message id (UUIDv7) stays the same over redelivery and retry, `attempt`
+  counts all deliveries up to `max_attempts`; clients send their own UUID with each inbound message.
+- `holding` in a fetch releases what the client no longer works on, so a restarted client doesn't wait.
+- A late ack wins over expired and failed: the client did the work.
+- Rejected messages stay in the table as rejected; they don't go to Messenger's failure transport, whose retry
+  would handle them in the application.
+- The protocol version is only in the `Remote-Messenger-Protocol` header (which also blocks cross-site requests).
+- Columns hold UTC; the entity's getters convert, because Doctrine reads them in PHP's default time zone.
 - Auth is the host firewall (stateless tokens recommended); voters REMOTE_CLIENT_REGISTER/CONSUME/SEND/MANAGE.
 - The owner is mapped by the app's entity (setOwner/isOwnedBy, typically a ManyToOne), never stored as a
   user identifier string, so renaming users keeps their clients. Per-owner listing uses the repository if it
-  implements RemoteClientRepositoryInterface. Each client has a random queue_name that also identifies it in
-  stamps.
-- Final rejects go to Messenger's failure transport for the remote transport, if one is configured.
+  implements RemoteClientRepositoryInterface. Each client has a random key that identifies it in stamps.
+- `name` is what the client calls itself, `label` what the application calls it; heartbeats only change the name.
 - Expected client errors are returned as problem responses, never thrown, so they aren't logged as errors.
 - Long poll stays a once-a-second check; Postgres LISTEN/NOTIFY is on the roadmap, not in v1.
 - No Mercure in v1 (long poll only); optional wake-up later.

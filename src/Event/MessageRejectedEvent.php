@@ -5,16 +5,19 @@ declare(strict_types=1);
 namespace RemoteMessenger\Event;
 
 use RemoteMessenger\Entity\RemoteClientInterface;
-use Symfony\Component\Messenger\Envelope;
+use RemoteMessenger\Entity\RemoteMessage;
 
+/**
+ * The client rejected the message; RemoteMessage::getReason() is its reason.
+ */
 final class MessageRejectedEvent extends AbstractMessageEvent
 {
     public function __construct(
         RemoteClientInterface $client,
-        Envelope $envelope,
-        public readonly ?string $reason,
+        RemoteMessage $message,
+        /** Whether the message is delivered again, with the same id */
         public readonly bool $willRetry,
     ) {
-        parent::__construct($client, $envelope);
+        parent::__construct($client, $message);
     }
 }

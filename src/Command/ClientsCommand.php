@@ -29,7 +29,7 @@ final class ClientsCommand extends Command
             $lastSeen = $client->getLastSeenAt();
             $rows[] = [
                 $client->getUuid(),
-                $client->getName(),
+                $client->getDisplayName(),
                 trim($client->getSoftwareName().' '.$client->getSoftwareVersion()),
                 implode(', ', $client->getCapabilities()),
                 $client->isApproved() ? 'yes' : 'no',

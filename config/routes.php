@@ -7,10 +7,11 @@ use RemoteMessenger\EventListener\ProtocolSubscriber;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /*
- * Import with a prefix, e.g. /remote-messenger; the endpoints then live under /remote-messenger/v1.
+ * Import with a prefix, e.g. /remote-messenger; the endpoints then live under /remote-messenger/clients.
+ * The protocol version is in the Remote-Messenger-Protocol header, not in the path.
  */
 return static function (RoutingConfigurator $routes): void {
-    $client = '/v1/clients/{uuid}';
+    $client = '/clients/{uuid}';
     $endpoints = [
         'register' => ['PUT', $client, 'register'],
         'unregister' => ['DELETE', $client, 'unregister'],

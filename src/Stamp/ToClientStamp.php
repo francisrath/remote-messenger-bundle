@@ -15,17 +15,17 @@ use Symfony\Component\Messenger\Stamp\StampInterface;
 final class ToClientStamp implements StampInterface
 {
     public readonly string $clientUuid;
-    /** Identifies the client when a client was passed (see RemoteClientInterface::getQueueName()) */
-    public readonly ?string $queueName;
+    /** Identifies the client when a client was passed (see RemoteClientInterface::getKey()) */
+    public readonly ?string $clientKey;
 
     public function __construct(RemoteClientInterface|string $client)
     {
         if ($client instanceof RemoteClientInterface) {
             $this->clientUuid = $client->getUuid();
-            $this->queueName = $client->getQueueName();
+            $this->clientKey = $client->getKey();
         } else {
             $this->clientUuid = strtolower($client);
-            $this->queueName = null;
+            $this->clientKey = null;
         }
     }
 }
