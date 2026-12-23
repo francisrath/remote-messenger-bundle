@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace RemoteMessenger\Controller;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Client\RemoteClientManager;
 use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\Entity\AbstractRemoteClient;
 use RemoteMessenger\Entity\RemoteClientInterface;
 use RemoteMessenger\Event\MessageReceivedEvent;
 use RemoteMessenger\Exception\ProblemException;
-use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
 use RemoteMessenger\Security\RemoteClientVoter;
 use RemoteMessenger\Stamp\FromClientStamp;
@@ -166,13 +166,14 @@ final class RemoteMessengerController
         $client = $this->consumingClient($uuid);
         $body = $this->body($request);
         $wait = self::int($body, 'wait_seconds', 0, 3600) ?? 0;
+        $holding = self::ids($body, 'holding');
         $max = self::int($body, 'max_messages', 1, MessageDelivery::MAX_MESSAGES_PER_FETCH) ?? 10;
 
         $this->clients->markSeen($client);
         $this->requireApproved($client);
 
         return new JsonResponse([
-            'messages' => $this->delivery->fetch($client, min($wait, $this->longPollMaxSeconds), $max),
+            'messages' => $this->delivery->fetch($client, min($wait, $this->longPollMaxSeconds), $max, $holding),
         ]);
     }
 
@@ -225,6 +226,11 @@ final class RemoteMessengerController
         $body = $this->body($request);
         $this->requireApproved($client);
 
+        $id = $body['id'] ?? null;
+        if (!\is_string($id) || !Uuid::isValid($id)) {
+            throw ProblemException::invalidBody('"id" must be a UUID the client generates for each message.');
+        }
+        $id = strtolower($id);
         $type = self::string($body, 'type', 100) ?? throw ProblemException::invalidBody('"type" is required.');
         $class = $this->registry->getClass($type);
         if (null === $class || !$this->registry->isInbound($type)) {
@@ -235,6 +241,9 @@ final class RemoteMessengerController
             throw ProblemException::invalidBody('"body" must be an object.');
         }
         $inReplyTo = self::string($body, 'in_reply_to', 100);
+        if (null !== $inReplyTo && !$this->delivery->wasDelivered($client, $inReplyTo)) {
+            throw new ProblemException(422, 'unknown-in-reply-to', 'Unknown message in "in_reply_to"', 'This client was never given a message with this id, or it was finished too long ago.');
+        }
 
         try {
             $message = $this->denormalizer->denormalize($messageBody, $class, 'json');
@@ -243,15 +252,17 @@ final class RemoteMessengerController
         }
         \assert(\is_object($message));
 
-        $from = new FromClientStamp($client->getUuid(), $client->getQueueName());
+        $from = new FromClientStamp($client->getUuid(), $client->getKey(), $id);
         $replyTo = null !== $inReplyTo ? new ReplyToStamp($inReplyTo) : null;
         $stamps = [$from, new HandlerArgumentsStamp([$from, $replyTo])];
         if (null !== $replyTo) {
             $stamps[] = $replyTo;
         }
-        $envelope = $this->bus->dispatch($message, $stamps);
+        $this->delivery->receiveOnce($client, $id, function () use ($client, $message, $stamps): void {
+            $envelope = $this->bus->dispatch($message, $stamps);
+            $this->events->dispatch(new MessageReceivedEvent($client, $envelope));
+        });
         $this->clients->markSeen($client);
-        $this->events->dispatch(new MessageReceivedEvent($client, $envelope));
 
         return new Response(null, 202);
     }
@@ -347,8 +358,33 @@ final class RemoteMessengerController
         return $value;
     }
 
+    /**
+     * @param array<mixed> $data
+     *
+     * @return list<string>|null
+     */
+    private static function ids(array $data, string $key): ?array
+    {
+        $value = $data[$key] ?? null;
+        if (null === $value) {
+            return null;
+        }
+        if (!\is_array($value) || !array_is_list($value) || \count($value) > 1000) {
+            throw ProblemException::invalidBody(\sprintf('"%s" must be a list of at most 1000 message ids.', $key));
+        }
+        $ids = [];
+        foreach ($value as $id) {
+            if (!\is_string($id)) {
+                throw ProblemException::invalidBody(\sprintf('"%s" must hold message ids (strings).', $key));
+            }
+            $ids[] = $id;
+        }
+
+        return $ids;
+    }
+
     private static function messageNotFound(): ProblemException
     {
-        return new ProblemException(404, 'message-not-found', 'Unknown message', 'The client\'s queue has no message with this id: forget it.');
+        return new ProblemException(404, 'message-not-found', 'Unknown message', 'The client has no unfinished message with this id: forget it.');
     }
 }

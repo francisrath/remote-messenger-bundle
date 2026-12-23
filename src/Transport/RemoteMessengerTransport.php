@@ -4,24 +4,23 @@ declare(strict_types=1);
 
 namespace RemoteMessenger\Transport;
 
-use Psr\Clock\ClockInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
 use RemoteMessenger\Client\RemoteClientManagerInterface;
+use RemoteMessenger\Delivery\MessageDelivery;
 use RemoteMessenger\Entity\RemoteClientInterface;
-use RemoteMessenger\Event\MessageQueuedEvent;
 use RemoteMessenger\Exception\RemoteMessengerException;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
-use RemoteMessenger\Queue\QueueStorageInterface;
 use RemoteMessenger\Security\RemoteClientVoter;
 use RemoteMessenger\Stamp\ExpiresAfterStamp;
-use RemoteMessenger\Stamp\QueuedStamp;
+use RemoteMessenger\Stamp\ReplyToStamp;
 use RemoteMessenger\Stamp\ToClientStamp;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Exception\LogicException;
+use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\TransportInterface;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
+use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
 
 /**
  * Queues messages for remote clients. It can't be consumed: clients fetch their messages over HTTP.
@@ -30,13 +29,11 @@ final class RemoteMessengerTransport implements TransportInterface
 {
     public function __construct(
         private readonly RemoteClientManagerInterface $clients,
-        private readonly QueueStorageInterface $queues,
+        private readonly MessageDelivery $delivery,
         private readonly RemoteMessageRegistryInterface $registry,
         private readonly TokenStorageInterface $tokenStorage,
         private readonly AuthorizationCheckerInterface $authorizationChecker,
-        private readonly ClockInterface $clock,
-        private readonly EventDispatcherInterface $events,
-        private readonly string $transportName,
+        private readonly NormalizerInterface $normalizer,
         private readonly ?int $defaultTtlSeconds,
     ) {
     }
@@ -60,18 +57,18 @@ final class RemoteMessengerTransport implements TransportInterface
             throw new AccessDeniedException(\sprintf('You may not send messages to the client %s.', $client->getUuid()));
         }
 
-        $now = $this->clock->now();
-        $ttl = $envelope->last(ExpiresAfterStamp::class)->seconds ?? $this->defaultTtlSeconds;
-        $envelope = $envelope->withoutAll(QueuedStamp::class)->with(new QueuedStamp(
-            $this->transportName,
-            $now,
-            null !== $ttl ? $now->modify(\sprintf('+%d seconds', $ttl)) : null,
-        ));
+        // Stored as the JSON the client gets: a message that can't be normalized fails here, not at the client,
+        // and renaming its class later doesn't affect it
+        $body = json_encode((object) $this->normalizer->normalize($message, 'json'), \JSON_THROW_ON_ERROR | \JSON_PRESERVE_ZERO_FRACTION);
+        $id = $this->delivery->queue(
+            $client,
+            $type,
+            $body,
+            $envelope->last(ReplyToStamp::class)?->messageId,
+            $envelope->last(ExpiresAfterStamp::class)->seconds ?? $this->defaultTtlSeconds,
+        );
 
-        $envelope = $this->queues->send($client, $envelope);
-        $this->events->dispatch(new MessageQueuedEvent($client, $envelope));
-
-        return $envelope;
+        return $envelope->with(new TransportMessageIdStamp($id));
     }
 
     public function get(): iterable
@@ -91,8 +88,8 @@ final class RemoteMessengerTransport implements TransportInterface
 
     private function resolveClient(ToClientStamp $stamp): RemoteClientInterface
     {
-        if (null !== $stamp->queueName) {
-            return $this->clients->findByQueueName($stamp->queueName)
+        if (null !== $stamp->clientKey) {
+            return $this->clients->findByKey($stamp->clientKey)
                 ?? throw new RemoteMessengerException(\sprintf('There is no client %s.', $stamp->clientUuid));
         }
 

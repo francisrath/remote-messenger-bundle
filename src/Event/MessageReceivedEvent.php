@@ -8,7 +8,8 @@ use RemoteMessenger\Entity\RemoteClientInterface;
 use Symfony\Component\Messenger\Envelope;
 
 /**
- * A client sent the message to the application, and it was dispatched on the bus (the envelope dispatch() returned).
+ * A client sent the message to the application, and it was dispatched on the bus (the envelope dispatch()
+ * returned, with a FromClientStamp). Not dispatched for a request the client repeated.
  */
 final class MessageReceivedEvent
 {

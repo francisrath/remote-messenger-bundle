@@ -11,7 +11,7 @@ require dirname(__DIR__).'/vendor/autoload.php';
 
 date_default_timezone_set('UTC');
 
-// A fresh schema (including messenger_messages, added by the bundle's schema listener) for each run
+// A fresh schema (including the bundle's own tables) for each run
 foreach (['test', 'approval'] as $env) {
     $kernel = new Kernel($env, true);
     (new Filesystem())->remove($kernel->getCacheDir());

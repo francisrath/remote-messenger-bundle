@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace RemoteMessenger\Event;
 
 /**
- * The application queued the message for the client; getMessageId() is the id the client will see.
+ * The application queued the message for the client.
  */
 final class MessageQueuedEvent extends AbstractMessageEvent
 {

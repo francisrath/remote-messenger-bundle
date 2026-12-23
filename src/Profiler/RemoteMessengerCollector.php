@@ -9,6 +9,7 @@ use RemoteMessenger\Event\ClientRegisteredEvent;
 use RemoteMessenger\Event\ClientUpdatedEvent;
 use RemoteMessenger\Event\MessageAcknowledgedEvent;
 use RemoteMessenger\Event\MessageExpiredEvent;
+use RemoteMessenger\Event\MessageFailedEvent;
 use RemoteMessenger\Event\MessageFetchedEvent;
 use RemoteMessenger\Event\MessageQueuedEvent;
 use RemoteMessenger\Event\MessageReceivedEvent;
@@ -16,13 +17,12 @@ use RemoteMessenger\Event\MessageRejectedEvent;
 use RemoteMessenger\EventListener\ProtocolSubscriber;
 use RemoteMessenger\Exception\ProblemException;
 use RemoteMessenger\Message\RemoteMessageRegistryInterface;
-use RemoteMessenger\Stamp\QueuedStamp;
+use RemoteMessenger\Stamp\FromClientStamp;
 use RemoteMessenger\Stamp\ReplyToStamp;
 use Symfony\Bundle\FrameworkBundle\DataCollector\AbstractDataCollector;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\Messenger\Envelope;
 
 /**
  * Shows in the web profiler what Remote Messenger did during a request. Registered only with the profiler.
@@ -45,6 +45,7 @@ final class RemoteMessengerCollector extends AbstractDataCollector implements Ev
             MessageFetchedEvent::class => 'onMessageEvent',
             MessageAcknowledgedEvent::class => 'onMessageEvent',
             MessageRejectedEvent::class => 'onMessageEvent',
+            MessageFailedEvent::class => 'onMessageEvent',
             MessageExpiredEvent::class => 'onMessageEvent',
             MessageReceivedEvent::class => 'onMessageReceived',
             ClientRegisteredEvent::class => 'onClientEvent',
@@ -54,27 +55,22 @@ final class RemoteMessengerCollector extends AbstractDataCollector implements Ev
 
     public function onMessageEvent(AbstractMessageEvent $event): void
     {
-        $details = match (true) {
-            $event instanceof MessageQueuedEvent => ['expires_at' => self::expiresAt($event->envelope), 'reply_to' => $event->envelope->last(ReplyToStamp::class)?->messageId],
-            $event instanceof MessageFetchedEvent => ['attempt' => $event->attempt],
-            $event instanceof MessageAcknowledgedEvent => ['result' => null !== $event->result ? json_encode($event->result, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) : null],
-            $event instanceof MessageRejectedEvent => ['reason' => $event->reason, 'will_retry' => $event->willRetry],
-            default => [],
-        };
-        $action = match (true) {
-            $event instanceof MessageQueuedEvent => 'queued',
-            $event instanceof MessageFetchedEvent => 'fetched',
-            $event instanceof MessageAcknowledgedEvent => 'acknowledged',
-            $event instanceof MessageRejectedEvent => 'rejected',
-            default => 'expired',
+        $message = $event->message;
+        [$action, $details] = match (true) {
+            $event instanceof MessageQueuedEvent => ['queued', ['expires_at' => $message->getExpiresAt()?->format(\DateTimeInterface::RFC3339), 'reply_to' => $message->getReplyTo()]],
+            $event instanceof MessageFetchedEvent => ['fetched', ['attempt' => $message->getAttempts()]],
+            $event instanceof MessageAcknowledgedEvent => ['acknowledged', ['result' => null !== $message->getResult() ? json_encode((object) $message->getResult(), \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) : null]],
+            $event instanceof MessageRejectedEvent => ['rejected', ['reason' => $message->getReason(), 'will_retry' => $event->willRetry]],
+            $event instanceof MessageFailedEvent => ['failed', ['attempts' => $message->getAttempts()]],
+            default => ['expired', ['expires_at' => $message->getExpiresAt()?->format(\DateTimeInterface::RFC3339)]],
         };
         $this->records[] = [
             'action' => $action,
             'direction' => 'to client',
             'client' => $event->client->getUuid(),
-            'client_name' => $event->client->getName(),
-            'type' => $this->registry->getType($event->getMessage()::class),
-            'id' => $event->getMessageId(),
+            'client_name' => $event->client->getDisplayName(),
+            'type' => $message->getType(),
+            'id' => $message->getId(),
             'details' => $details,
         ];
     }
@@ -85,9 +81,9 @@ final class RemoteMessengerCollector extends AbstractDataCollector implements Ev
             'action' => 'received',
             'direction' => 'from client',
             'client' => $event->client->getUuid(),
-            'client_name' => $event->client->getName(),
+            'client_name' => $event->client->getDisplayName(),
             'type' => $this->registry->getType($event->envelope->getMessage()::class),
-            'id' => null,
+            'id' => $event->envelope->last(FromClientStamp::class)?->messageId,
             'details' => ['in_reply_to' => $event->envelope->last(ReplyToStamp::class)?->messageId],
         ];
     }
@@ -98,7 +94,7 @@ final class RemoteMessengerCollector extends AbstractDataCollector implements Ev
             'action' => $event instanceof ClientRegisteredEvent ? 'registered' : 'updated',
             'direction' => '',
             'client' => $event->client->getUuid(),
-            'client_name' => $event->client->getName(),
+            'client_name' => $event->client->getDisplayName(),
             'type' => null,
             'id' => null,
             'details' => ['approved' => $event->client->isApproved()],
@@ -158,10 +154,5 @@ final class RemoteMessengerCollector extends AbstractDataCollector implements Ev
     {
         /** @var list<array{action: string, direction: string, client: string, client_name: string, type: ?string, id: ?string, details: array<string, scalar|null>}> */
         return $this->data['records'] ?? [];
-    }
-
-    private static function expiresAt(Envelope $envelope): ?string
-    {
-        return $envelope->last(QueuedStamp::class)?->expiresAt?->format(\DateTimeInterface::RFC3339);
     }
 }
